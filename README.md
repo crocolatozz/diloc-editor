@@ -1,6 +1,6 @@
 # DILOC Editor — Logsheet DILOC Urea 1B
 
-![Version](https://img.shields.io/badge/version-1.12.6-10b981?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.13.0-10b981?style=flat-square)
 ![Vite](https://img.shields.io/badge/build-Vite-646cff?style=flat-square&logo=vite&logoColor=white)
 ![PWA](https://img.shields.io/badge/PWA-Offline%20Ready-0ea5e9?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-iOS%20%7C%20Android%20%7C%20Web-334155?style=flat-square)
@@ -26,8 +26,8 @@ Aplikasi web progresif (**PWA**) ringan berbasis **Vite + Vanilla JavaScript** u
 - **Import Cerdas & Pengisian Fleksibel**
   - Auto-detect file `.json` (`diloc-automator-preset`) dengan perpindahan otomatis ke `opLap` target dan pemetaan berbasis `cell.index`, maupun import ulang file `.pmr` (*PyMacroRecord*).
   - Mendukung input teks bebas pada parameter bertipe `"text"`, pilihan dropdown (`A/B`, `ON/OFF`, `Huruf`) dengan nilai default `"-"` yang dihitung sebagai sel kosong saat validasi & diekspor bersih menjadi `""`, serta filter angka presisi pada parameter numerik (termasuk angka `0`).
-- **Control Card, Sticky Toolbar, & Auto-Save Draft (`DD/MM/YY HH:mm`)**
-  - Control Card 2 baris rata kanan di HP portrait (`< 768px`) dan 1 baris horizontal di landscape/tablet/desktop (`>= 768px`) dengan label `Pilih Operator` dan `Format File` yang konsisten tampil, disertai Sticky Toolbar pencarian + indikator status serta strip aksi `Sel Kosong` / `Reset` di atas card tabel.
+- **Control Card, Sticky Toolbar, & Auto-save (`DD/MM/YY HH:mm`)**
+  - Control Card 2 baris rata kanan di HP portrait (`< 768px`) dan 1 baris horizontal di landscape/tablet/desktop (`>= 768px`) dengan label `Pilih Operator` dan `Format File` yang konsisten tampil, disertai Sticky Toolbar pencarian + indikator status **`Terisi: X / Y`** & **`Auto-save`** serta strip aksi `Sel Kosong` / `Reset` di atas card tabel.
   - Setiap ketikan dan status `checked` tersimpan otomatis di `localStorage` beserta stempel waktu lokal (`DD/MM/YY HH:mm`).
 - **Native App Experience (iOS & Android)**
   - Mendukung instalasi *Add to Home Screen* dengan *Splash Screen* 1 lapis murni bawaan sistem (`apple-touch-startup-image` di iOS & WebAPK di Android) disertai transisi masuk *smooth fade-in* CSS murni dan berjalan penuh offline (*Service Worker*).
@@ -91,7 +91,7 @@ npm run build
 
 1. **Pilih Operator** (`Operator 1`, `2`, atau `3`) atau **Import** file `.json` (*DILOC Automator*) / `.pmr` (*PyMacroRecord*).
 2. **Input Data Lapangan** secara berurutan menggunakan tombol *Next* pada keyboard atau gunakan kolom **Cari tag / equipment...** di Sticky Toolbar untuk melompat ke parameter tertentu.
-3. Pastikan parameter terisi dengan mengecek indikator progres (`Terisi: X / Y Cell`) atau tombol **Sel Kosong**.
+3. Pastikan parameter terisi dengan mengecek indikator progres (`Terisi: X / Y`) atau tombol **Sel Kosong**.
 4. Pilih format output (**`DILOC Automator (.json)`** sebagai default atau **`Macro PMR (.pmr)`**), lalu klik **Export** untuk mengunduh file berformat `DILOC_OpLap{op}_YYYY-MM-DD_HH-mm`.
 
 ---

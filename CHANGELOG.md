@@ -1,5 +1,13 @@
 # Changelog — DILOC Editor
 
+## [v1.13.0] - 2026-12-12 (Minor Feature)
+- **Perapian Label Pill Status (`Terisi: X / Y` & `Auto-save`)**: Menghapus kata `Cell` pada indikator jumlah sel terisi menjadi **`Terisi: X / Y`** dan mengubah label **`Draft tersimpan`** menjadi **`Auto-save (DD/MM/YY HH:mm)`** sambil mempertahankan ukuran font `0.75rem`, lebar melar natural, dan key `localStorage` draft lama agar data yang belum di-export tetap aman setelah pembaruan PWA.
+- **Mode Sinkronisasi Cloud Otomatis (Admin Mode & `Live sync`)**: Menambahkan mode otorisasi permanen per perangkat dengan pill kontrol **`Live sync`** berikon SVG di pojok kanan atas untuk menyinkronkan data per operator (`oplap_1`, `oplap_2`, `oplap_3`) ke cloud dalam format preset JSON DILOC Automator secara *debounced*.
+- **Proteksi Edge Case Import, Eject, Operator Switch & Kontrol Pause/Resume**: Otomatis menjeda `Live sync` saat mengimpor file fisik agar data cloud tidak tertimpa, menarik data cloud otomatis saat tabel kosong setelah melepas file atau berpindah ke operator yang editornya kosong, membatalkan timer tertunda saat berganti operator, serta menyediakan modal konfirmasi sadar untuk aksi **Pause** maupun **Resume** (termasuk peringatan khusus bila file import masih termuat).
+- **Pembaruan Versi & Cache PWA**: Menaikkan versi ke `v1.13.0` di UI, `manifest.json`, `package.json`, `version.json`, `README.md`, `CHANGELOG.md`, dan cache Service Worker `diloc-editor-v1.13.0`.
+
+---
+
 ## [v1.12.6] - 2026-11-25 (Bug Fix / Patch)
 - **Perbaikan Sticky Toolbar Bounce di iOS Safari**: Menghapus `overflow-x: clip` serta `animation-fill-mode: both` dari pembungkus langsung `.app-container` (mempertahankan penguncian horizontal secara utuh pada `html` & `body`), serta mengganti efek `backdrop-filter` pada `.quick-toolbar` dengan latar solid `#0f172a` dan `position: -webkit-sticky; position: sticky` sehingga toolbar menempel mulus tanpa efek mantul (*bounce/jitter*) saat scroll vertikal di WebKit iOS.
 - **Pembaruan Versi & Cache PWA**: Menaikkan versi ke `v1.12.6` di UI, `manifest.json`, `package.json`, `version.json`, `README.md`, `CHANGELOG.md`, dan cache Service Worker `diloc-editor-v1.12.6` dengan seluruh fitur inti tetap utuh.

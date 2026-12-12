@@ -1,4 +1,4 @@
-const APP_VERSION = '1.12.6';
+const APP_VERSION = '1.13.0';
 const MASTER_SCHEMA_VERSION = '1.12.2';
 const VERSION_STORAGE_KEY = 'pmr_editor_installed_version';
 const POST_UPDATE_TOAST_KEY = 'pmr_editor_post_update_reload';
@@ -6,6 +6,11 @@ const STORAGE_PREFIX = 'pmr_editor_draft_v1_';
 const FIRESTORE_PROJECT_ID = 'urea1b-project-database';
 const FIRESTORE_MASTER_COLLECTION = 'diloc_master_parameter';
 const FIRESTORE_BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/${FIRESTORE_MASTER_COLLECTION}`;
+const FIRESTORE_ADMIN_COLLECTION = 'diloc_admin_mode';
+const FIRESTORE_ADMIN_BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/${FIRESTORE_ADMIN_COLLECTION}`;
+const ADMIN_MODE_STORAGE_KEY = 'diloc_admin_mode_unlocked_v1';
+const ADMIN_LIVE_SYNC_PAUSED_KEY = 'diloc_admin_live_sync_paused_v1';
+const ADMIN_PIN_CODE = '170057';
 const MASTER_CACHE_PREFIX = 'diloc_master_cache_v1_';
 const MASTER_SYNC_META_KEY = 'diloc_master_sync_meta_v1';
 const EXPECTED_OPERATOR_COUNTS = {
@@ -14,8 +19,9 @@ const EXPECTED_OPERATOR_COUNTS = {
   operator3: 45
 };
 const UPDATE_HIGHLIGHTS = [
-  'Perbaikan efek mantul (bounce/jitter) pada sticky toolbar saat scroll vertikal di iOS Safari tanpa mengganggu penguncian geser horizontal',
-  'Menjaga seluruh fungsi inti, validasi sel kosong, sinkronisasi master Firestore, serta mekanisme pembaruan PWA tetap stabil'
+  'Perapian label pill status menjadi Terisi: X / Y dan Auto-save (DD/MM/YY HH:mm) dengan perlindungan penuh draft lokal saat pembaruan aplikasi',
+  'Dukungan sinkronisasi cloud otomatis per operator ke DILOC Automator lengkap dengan kontrol jeda dan lanjutkan',
+  'Proteksi edge case saat import file, lepas file, dan perpindahan operator agar data lokal maupun cloud tetap aman'
 ];
 
 const SVG_ICON_PATHS = {
@@ -31,6 +37,10 @@ const SVG_ICON_PATHS = {
   fileText: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
   database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
   cloudUpload: '<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  radio: '<path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/>',
+  pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
+  play: '<polygon points="5 3 19 12 5 21 5 3"/>',
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
   search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
@@ -76,6 +86,14 @@ let lastSearchNoMatchQuery = '';
 let masterSyncStatus = 'local'; // 'local' | 'synced'
 let isPushingMaster = false;
 let activeModalSyncUpdater = null;
+let adminModeUnlocked = false;
+let adminLiveSyncPaused = false;
+let adminLiveSyncState = 'idle'; // 'idle' | 'syncing' | 'synced' | 'paused' | 'error'
+let adminLiveSyncTimer = null;
+let adminSyncGeneration = 0;
+let adminLogoTapCount = 0;
+let adminLogoTapResetTimer = null;
+let adminLastLogoTouchMs = 0;
 
 const OPERATOR_LABELS = {
   operator1: 'Operator 1 (167 Parameter)',
@@ -92,6 +110,8 @@ const OPERATOR_SHORT_NAMES = {
 document.addEventListener('DOMContentLoaded', () => {
   document.body.classList.remove('page-leaving');
   const defaultOp = document.getElementById('selectOperator').value || 'operator1';
+  initAdminModeState();
+  setupSecretAdminLogoTrigger();
   setupNativeTouchGuards();
   setupModalEvents();
   setupScrollTopButton();
@@ -102,10 +122,14 @@ document.addEventListener('DOMContentLoaded', () => {
   initPwaForceUpdate();
 });
 
-window.addEventListener('pagehide', flushPendingDraftSave);
+window.addEventListener('pagehide', () => {
+  flushPendingDraftSave();
+  flushPendingAdminLiveSync();
+});
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     flushPendingDraftSave();
+    flushPendingAdminLiveSync();
   }
 });
 
@@ -141,8 +165,16 @@ function setupNativeTouchGuards() {
 window.addEventListener('online', () => {
   updateOnlineStatusUI();
   autoPullMasterFromFirestore();
+  if (adminModeUnlocked && !adminLiveSyncPaused && adminLiveSyncState === 'error') {
+    syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+  } else {
+    refreshLiveSyncPillUI();
+  }
 });
-window.addEventListener('offline', updateOnlineStatusUI);
+window.addEventListener('offline', () => {
+  updateOnlineStatusUI();
+  refreshLiveSyncPillUI();
+});
 
 function updateOnlineStatusUI() {
   const offlineBadge = document.getElementById('offlineBadge');
@@ -1105,6 +1137,613 @@ async function handlePushMasterToFirestore() {
   }
 }
 
+/* ================= ADMIN MODE & FIRESTORE LIVE SYNC ================= */
+
+function getAdminDocId(operatorKey) {
+  const opNum = parseInt(String(operatorKey || '').replace(/\D+/g, ''), 10) || 1;
+  return `oplap_${opNum}`;
+}
+
+function initAdminModeState() {
+  try {
+    adminModeUnlocked = localStorage.getItem(ADMIN_MODE_STORAGE_KEY) === '1';
+    adminLiveSyncPaused = adminModeUnlocked && localStorage.getItem(ADMIN_LIVE_SYNC_PAUSED_KEY) === '1';
+  } catch (_) {
+    adminModeUnlocked = false;
+    adminLiveSyncPaused = false;
+  }
+  adminLiveSyncState = adminLiveSyncPaused ? 'paused' : 'idle';
+  refreshLiveSyncPillUI();
+}
+
+function setAdminLiveSyncPaused(paused) {
+  adminLiveSyncPaused = Boolean(paused);
+  try {
+    if (adminLiveSyncPaused) {
+      localStorage.setItem(ADMIN_LIVE_SYNC_PAUSED_KEY, '1');
+    } else {
+      localStorage.removeItem(ADMIN_LIVE_SYNC_PAUSED_KEY);
+    }
+  } catch (_) {}
+  if (adminLiveSyncPaused) {
+    cancelPendingAdminLiveSync();
+    adminLiveSyncState = 'paused';
+  } else if (adminLiveSyncState === 'paused') {
+    adminLiveSyncState = 'idle';
+  }
+  refreshLiveSyncPillUI();
+}
+
+function refreshLiveSyncPillUI() {
+  const pill = document.getElementById('liveSyncPill');
+  const iconWrap = document.getElementById('liveSyncIcon');
+  const textEl = document.getElementById('liveSyncText');
+  if (!pill) return;
+
+  pill.classList.toggle('visible', adminModeUnlocked);
+  if (!adminModeUnlocked) return;
+
+  let stateClass = 'state-active';
+  let iconName = 'radio';
+  let spinning = false;
+  let labelText = 'Live sync';
+  let titleText = `Live sync aktif (${OPERATOR_SHORT_NAMES[currentOperatorKey] || currentOperatorKey}) — ketuk untuk kontrol`;
+
+  if (adminLiveSyncPaused || adminLiveSyncState === 'paused') {
+    stateClass = 'state-paused';
+    iconName = 'pause';
+    labelText = 'Live sync (Paused)';
+    titleText = 'Live sync dijeda — ketuk untuk melanjutkan';
+  } else if (adminLiveSyncState === 'syncing') {
+    stateClass = 'state-syncing';
+    iconName = 'loader';
+    spinning = true;
+    labelText = 'Live sync...';
+    titleText = 'Menyinkronkan data ke cloud...';
+  } else if (adminLiveSyncState === 'error') {
+    stateClass = 'state-error';
+    iconName = 'alertTriangle';
+    labelText = navigator.onLine ? 'Live sync (Gagal)' : 'Live sync (Offline)';
+    titleText = navigator.onLine ? 'Sinkronisasi gagal — ketuk untuk cek' : 'Perangkat offline — ketuk untuk kontrol';
+  }
+
+  pill.className = `live-sync-pill visible ${stateClass}`;
+  pill.title = titleText;
+  if (iconWrap) {
+    iconWrap.innerHTML = '';
+    iconWrap.appendChild(createSvgIcon(iconName, 14, spinning ? 'svg-spin' : ''));
+  }
+  if (textEl) {
+    textEl.textContent = labelText;
+  }
+}
+
+function cancelPendingAdminLiveSync() {
+  adminSyncGeneration++;
+  if (adminLiveSyncTimer) {
+    clearTimeout(adminLiveSyncTimer);
+    adminLiveSyncTimer = null;
+  }
+}
+
+function flushPendingAdminLiveSync() {
+  if (!adminModeUnlocked || adminLiveSyncPaused) {
+    cancelPendingAdminLiveSync();
+    return;
+  }
+  if (adminLiveSyncTimer) {
+    clearTimeout(adminLiveSyncTimer);
+    adminLiveSyncTimer = null;
+    syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+  }
+}
+
+function scheduleAdminLiveSync(delayMs = 750) {
+  if (!adminModeUnlocked || adminLiveSyncPaused) return;
+  if (!Array.isArray(currentParameters) || currentParameters.length === 0) return;
+
+  if (adminLiveSyncTimer) {
+    clearTimeout(adminLiveSyncTimer);
+  }
+  const targetOpKey = currentOperatorKey;
+  const targetParams = currentParameters.slice();
+  const targetValues = { ...currentValues };
+  const targetChecked = { ...currentChecked };
+  const scheduledGen = adminSyncGeneration;
+
+  adminLiveSyncTimer = setTimeout(() => {
+    adminLiveSyncTimer = null;
+    if (!adminModeUnlocked || adminLiveSyncPaused) return;
+    if (scheduledGen !== adminSyncGeneration || currentOperatorKey !== targetOpKey) return;
+    syncAdminLiveStateToCloud(targetOpKey, targetParams, targetValues, targetChecked, scheduledGen);
+  }, delayMs);
+}
+
+function buildFirestoreAdminPayload(operatorKey, params, valuesMap, checkedMap) {
+  const opNumber = parseInt(String(operatorKey || '').replace(/\D+/g, ''), 10) || 1;
+  const nowDate = new Date();
+  const formattedLocalTime = formatLocalDateTime(nowDate);
+  return {
+    fields: {
+      format: { stringValue: 'diloc-automator-preset' },
+      version: { stringValue: '2.1.2' },
+      opLap: { integerValue: String(opNumber) },
+      operatorId: { stringValue: operatorKey },
+      schemaVersion: { stringValue: MASTER_SCHEMA_VERSION },
+      exportedAt: { stringValue: nowDate.toISOString() },
+      updatedAt: { stringValue: formattedLocalTime },
+      cells: {
+        arrayValue: {
+          values: params.map((p, idx) => {
+            const rawVal = valuesMap[p.id];
+            const valStr = isEmptyCellValue(rawVal) ? '' : String(rawVal).trim();
+            const cellType = isTextParameter(p) ? 'text' : 'number';
+            return {
+              mapValue: {
+                fields: {
+                  index: { integerValue: String(idx) },
+                  tag: { stringValue: String(p.tag || '') },
+                  equipment: { stringValue: String(p.equipment || '') },
+                  type: { stringValue: cellType },
+                  value: { stringValue: valStr },
+                  checked: { booleanValue: valStr === '' ? false : Boolean(checkedMap[p.id]) }
+                }
+              }
+            };
+          })
+        }
+      }
+    }
+  };
+}
+
+function parseFirestoreAdminDoc(docJson) {
+  const fields = docJson && docJson.fields;
+  if (!fields || typeof fields !== 'object') return null;
+
+  const cellsArr = fields.cells && fields.cells.arrayValue && Array.isArray(fields.cells.arrayValue.values)
+    ? fields.cells.arrayValue.values
+    : null;
+  if (!cellsArr || cellsArr.length === 0) return null;
+
+  const parsedCells = [];
+  cellsArr.forEach((entry, idx) => {
+    const f = entry && entry.mapValue && entry.mapValue.fields;
+    if (!f || typeof f !== 'object') return;
+    const rawIdx = Number((f.index && (f.index.integerValue ?? f.index.doubleValue ?? f.index.stringValue)) ?? idx);
+    const cellIdx = Number.isInteger(rawIdx) ? rawIdx : idx;
+    const rawVal = f.value
+      ? (f.value.stringValue ?? f.value.integerValue ?? f.value.doubleValue ?? '')
+      : '';
+    const checked = Boolean(f.checked && f.checked.booleanValue);
+    parsedCells.push({ index: cellIdx, value: String(rawVal), checked });
+  });
+
+  return parsedCells;
+}
+
+async function syncAdminLiveStateToCloud(
+  operatorKey = currentOperatorKey,
+  params = currentParameters,
+  valuesMap = currentValues,
+  checkedMap = currentChecked,
+  expectedGen = adminSyncGeneration
+) {
+  if (!adminModeUnlocked || adminLiveSyncPaused) return false;
+  if (!Array.isArray(params) || params.length === 0) return false;
+
+  const expectedCount = EXPECTED_OPERATOR_COUNTS[operatorKey];
+  if (expectedCount && params.length !== expectedCount) return false;
+
+  if (!navigator.onLine || (location.protocol !== 'http:' && location.protocol !== 'https:')) {
+    if (expectedGen === adminSyncGeneration) {
+      adminLiveSyncState = 'error';
+      refreshLiveSyncPillUI();
+    }
+    return false;
+  }
+
+  if (expectedGen === adminSyncGeneration) {
+    adminLiveSyncState = 'syncing';
+    refreshLiveSyncPillUI();
+  }
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+
+  try {
+    const docId = getAdminDocId(operatorKey);
+    const payload = buildFirestoreAdminPayload(operatorKey, params, valuesMap, checkedMap);
+    const res = await fetch(`${FIRESTORE_ADMIN_BASE_URL}/${docId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller ? controller.signal : undefined
+    });
+    if (timer) clearTimeout(timer);
+    if (!res || !res.ok) {
+      throw new Error(`HTTP ${res ? res.status : 'Network'}`);
+    }
+    if (expectedGen === adminSyncGeneration && !adminLiveSyncPaused) {
+      adminLiveSyncState = 'synced';
+      refreshLiveSyncPillUI();
+    }
+    return true;
+  } catch (_) {
+    if (timer) clearTimeout(timer);
+    if (expectedGen === adminSyncGeneration && !adminLiveSyncPaused) {
+      adminLiveSyncState = 'error';
+      refreshLiveSyncPillUI();
+    }
+    return false;
+  }
+}
+
+async function autoPullAdminDocIfEmpty(targetOpKey = currentOperatorKey, { initIfEmpty = false } = {}) {
+  if (!adminModeUnlocked) return false;
+  if (!navigator.onLine || (location.protocol !== 'http:' && location.protocol !== 'https:')) return false;
+  if (currentOperatorKey !== targetOpKey) return false;
+  if (getFilledCellCount() > 0 || Boolean(currentBadgeText)) return false;
+  if (!Array.isArray(currentParameters) || currentParameters.length === 0) return false;
+
+  const startGen = adminSyncGeneration;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+
+  try {
+    const docId = getAdminDocId(targetOpKey);
+    const res = await fetch(`${FIRESTORE_ADMIN_BASE_URL}/${docId}`, {
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined
+    });
+    if (timer) clearTimeout(timer);
+
+    if (!res || !res.ok) {
+      if (res && res.status === 404 && initIfEmpty && !adminLiveSyncPaused && startGen === adminSyncGeneration && currentOperatorKey === targetOpKey) {
+        await syncAdminLiveStateToCloud(targetOpKey, currentParameters, currentValues, currentChecked, startGen);
+      }
+      return false;
+    }
+
+    const docJson = await res.json();
+    if (startGen !== adminSyncGeneration || currentOperatorKey !== targetOpKey) return false;
+    if (getFilledCellCount() > 0 || Boolean(currentBadgeText)) return false;
+
+    const cells = parseFirestoreAdminDoc(docJson);
+    if (!cells || cells.length === 0) {
+      if (initIfEmpty && !adminLiveSyncPaused) {
+        await syncAdminLiveStateToCloud(targetOpKey, currentParameters, currentValues, currentChecked, startGen);
+      }
+      return false;
+    }
+
+    const hasCloudData = cells.some(c => !isEmptyCellValue(c.value));
+    if (!hasCloudData) {
+      if (!adminLiveSyncPaused) {
+        adminLiveSyncState = 'synced';
+        refreshLiveSyncPillUI();
+      }
+      return false;
+    }
+
+    currentValues = {};
+    currentChecked = {};
+    let pulledCount = 0;
+    cells.forEach((cell) => {
+      if (cell.index < 0 || cell.index >= currentParameters.length) return;
+      const paramObj = currentParameters[cell.index];
+      const cleanVal = normalizeCellValue(cell.value, paramObj, false);
+      const isEmpty = isEmptyCellValue(cleanVal);
+      currentValues[paramObj.id] = isEmpty ? '' : cleanVal;
+      currentChecked[paramObj.id] = isEmpty ? false : Boolean(cell.checked);
+      if (!isEmpty) pulledCount++;
+    });
+
+    if (pulledCount === 0) return false;
+
+    renderActiveTable();
+    updateFilledStats();
+    persistDraftNow();
+    filterParameters();
+    if (!adminLiveSyncPaused) {
+      adminLiveSyncState = 'synced';
+      refreshLiveSyncPillUI();
+    }
+    const opName = OPERATOR_SHORT_NAMES[targetOpKey] || targetOpKey;
+    showToast(`Data ${opName} ditarik dari cloud (${pulledCount} sel)`, 'success', 3400);
+    return true;
+  } catch (_) {
+    if (timer) clearTimeout(timer);
+    return false;
+  }
+}
+
+function setupSecretAdminLogoTrigger() {
+  const logoEl = document.getElementById('appLogoTrigger');
+  if (!logoEl) return;
+
+  const registerTap = () => {
+    if (adminModeUnlocked) return;
+    adminLogoTapCount++;
+    if (adminLogoTapResetTimer) clearTimeout(adminLogoTapResetTimer);
+    adminLogoTapResetTimer = setTimeout(() => {
+      adminLogoTapCount = 0;
+      adminLogoTapResetTimer = null;
+    }, 1500);
+
+    if (adminLogoTapCount >= 5) {
+      adminLogoTapCount = 0;
+      if (adminLogoTapResetTimer) {
+        clearTimeout(adminLogoTapResetTimer);
+        adminLogoTapResetTimer = null;
+      }
+      triggerHaptic(16);
+      handleSecretAdminUnlockFlow();
+    }
+  };
+
+  logoEl.addEventListener('touchend', () => {
+    adminLastLogoTouchMs = Date.now();
+    registerTap();
+  });
+
+  logoEl.addEventListener('click', () => {
+    if (Date.now() - adminLastLogoTouchMs < 450) return;
+    registerTap();
+  });
+}
+
+function openAdminPinModal() {
+  if (activeModalResolver) {
+    closeModal(activeModalDismissValue);
+  }
+  return new Promise((resolve) => {
+    const overlay = document.getElementById('appModalOverlay');
+    const card = document.getElementById('appModalCard');
+    const iconEl = document.getElementById('modalIcon');
+    const titleEl = document.getElementById('modalTitle');
+    const bodyEl = document.getElementById('modalBody');
+    const actionsEl = document.getElementById('modalActions');
+
+    if (!overlay || !iconEl || !titleEl || !bodyEl || !actionsEl) {
+      resolve(false);
+      return;
+    }
+
+    if (card) card.classList.remove('update-card');
+    iconEl.className = 'modal-icon info';
+    iconEl.innerHTML = '';
+    iconEl.appendChild(createSvgIcon('lock', 21));
+    titleEl.textContent = 'Akses Admin Mode';
+
+    bodyEl.innerHTML = '';
+    const desc = document.createElement('p');
+    desc.textContent = 'Masukkan PIN otorisasi untuk mengaktifkan Admin Mode secara permanen di perangkat ini.';
+    bodyEl.appendChild(desc);
+
+    const pinInput = document.createElement('input');
+    pinInput.type = 'password';
+    pinInput.id = 'adminPinInput';
+    pinInput.className = 'modal-pin-input';
+    pinInput.inputMode = 'numeric';
+    pinInput.autocomplete = 'off';
+    pinInput.placeholder = 'Masukkan PIN';
+    pinInput.setAttribute('aria-label', 'Masukkan PIN otorisasi');
+    bodyEl.appendChild(pinInput);
+
+    const errBox = document.createElement('div');
+    errBox.id = 'adminPinError';
+    errBox.className = 'modal-pin-error';
+    errBox.setAttribute('role', 'alert');
+    bodyEl.appendChild(errBox);
+
+    actionsEl.innerHTML = '';
+    actionsEl.className = 'modal-actions row-layout';
+
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.className = 'btn btn-primary';
+    submitBtn.appendChild(createSvgIcon('lock', 16));
+    const submitLabel = document.createElement('span');
+    submitLabel.textContent = 'Aktifkan';
+    submitBtn.appendChild(submitLabel);
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn btn-ghost';
+    cancelBtn.textContent = 'Batal';
+    cancelBtn.addEventListener('click', () => {
+      triggerHaptic(8);
+      closeModal(false);
+    });
+
+    const verifyAndSubmit = () => {
+      const entered = (pinInput.value || '').trim();
+      if (entered === ADMIN_PIN_CODE) {
+        triggerHaptic(14);
+        closeModal(true);
+        return;
+      }
+      triggerHaptic(22);
+      errBox.textContent = 'PIN salah. Akses Admin Mode ditolak.';
+      errBox.classList.add('visible');
+      pinInput.value = '';
+      pinInput.focus();
+      showToast('PIN salah. Akses Admin Mode ditolak.', 'error', 3000);
+    };
+
+    submitBtn.addEventListener('click', verifyAndSubmit);
+    pinInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.keyCode === 13) {
+        e.preventDefault();
+        verifyAndSubmit();
+      } else if (errBox.classList.contains('visible')) {
+        errBox.classList.remove('visible');
+      }
+    });
+
+    actionsEl.appendChild(submitBtn);
+    actionsEl.appendChild(cancelBtn);
+
+    activeModalResolver = resolve;
+    activeModalDismissValue = false;
+    overlay.classList.add('open');
+    overlay.setAttribute('aria-hidden', 'false');
+    modalFocusTimer = setTimeout(() => {
+      modalFocusTimer = null;
+      pinInput.focus();
+    }, 40);
+  });
+}
+
+async function handleSecretAdminUnlockFlow() {
+  const pinValid = await openAdminPinModal();
+  if (!pinValid) return;
+
+  adminModeUnlocked = true;
+  try {
+    localStorage.setItem(ADMIN_MODE_STORAGE_KEY, '1');
+  } catch (_) {}
+
+  const opName = OPERATOR_SHORT_NAMES[currentOperatorKey] || currentOperatorKey;
+  const docId = getAdminDocId(currentOperatorKey);
+
+  if (Boolean(currentBadgeText)) {
+    const confirmed = await showModal({
+      type: 'warning',
+      title: 'Kirim Data File Aktif ke Cloud?',
+      paragraphs: [
+        `File "${currentBadgeText}" sedang termuat di layar. Mengaktifkan Live sync sekarang akan mengirim seluruh datanya ke cloud (${FIRESTORE_ADMIN_COLLECTION}/${docId}).`
+      ],
+      actions: [
+        { label: 'Ya, Kirim & Aktifkan', icon: 'cloudUpload', value: true, className: 'btn btn-primary' },
+        { label: 'Batal (Jeda Live Sync)', icon: 'pause', value: false, className: 'btn btn-ghost' }
+      ],
+      dismissValue: false
+    });
+
+    if (!confirmed) {
+      setAdminLiveSyncPaused(true);
+      showToast('Admin Mode aktif. Live sync dijeda agar file aktif tetap aman.', 'warning', 4500);
+      return;
+    }
+
+    setAdminLiveSyncPaused(false);
+    const ok = await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+    if (ok) {
+      showToast(`Admin Mode aktif. Data ${opName} disinkronkan ke cloud.`, 'success', 3800);
+    } else {
+      showToast('Admin Mode aktif, namun gagal menyinkronkan ke cloud.', 'warning', 4200);
+    }
+    return;
+  }
+
+  setAdminLiveSyncPaused(false);
+  if (getFilledCellCount() > 0) {
+    const ok = await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+    if (ok) {
+      showToast(`Admin Mode aktif. Data ${opName} disinkronkan ke cloud.`, 'success', 3800);
+    } else {
+      showToast('Admin Mode aktif, namun gagal menyinkronkan ke cloud.', 'warning', 4200);
+    }
+  } else {
+    const pulled = await autoPullAdminDocIfEmpty(currentOperatorKey, { initIfEmpty: true });
+    if (!pulled) {
+      showToast(`Admin Mode aktif (${opName}). Live sync siap.`, 'success', 3600);
+    }
+  }
+}
+
+async function openLiveSyncControlModal() {
+  if (!adminModeUnlocked) return;
+  triggerHaptic(10);
+
+  const opName = OPERATOR_SHORT_NAMES[currentOperatorKey] || currentOperatorKey;
+  const docId = getAdminDocId(currentOperatorKey);
+  const statusLabel = adminLiveSyncPaused ? 'Dijeda (Paused)' : 'Aktif (Running)';
+
+  const bullets = [
+    `Target Operator: ${opName}`,
+    `Dokumen Cloud: ${FIRESTORE_ADMIN_COLLECTION} / ${docId}`,
+    `Status Saat Ini: ${statusLabel}`
+  ];
+  if (currentBadgeText) {
+    bullets.push(`File Terload: ${currentBadgeText}`);
+  }
+
+  const actionChoice = await showModal({
+    type: adminLiveSyncPaused ? 'warning' : 'success',
+    title: 'Kontrol Live Sync',
+    paragraphs: [
+      adminLiveSyncPaused
+        ? 'Live sync sedang dijeda. Perubahan input hanya tersimpan di perangkat lokal.'
+        : 'Setiap perubahan input otomatis disinkronkan ke cloud untuk DILOC Automator.'
+    ],
+    bullets,
+    bulletStyle: adminLiveSyncPaused ? 'warning' : 'success',
+    actions: [
+      adminLiveSyncPaused
+        ? { label: 'Resume Live Sync', icon: 'play', value: 'resume', className: 'btn btn-primary' }
+        : { label: 'Pause Live Sync', icon: 'pause', value: 'pause', className: 'btn btn-secondary' },
+      { label: 'Tutup', value: 'close', className: 'btn btn-ghost' }
+    ],
+    dismissValue: 'close'
+  });
+
+  if (actionChoice === 'pause') {
+    const confirmPause = await showModal({
+      type: 'warning',
+      title: 'Konfirmasi Jeda Live Sync',
+      paragraphs: [
+        `Jeda Live sync untuk ${opName}? Perubahan input berikutnya tidak akan dikirim ke cloud (${docId}) sampai Anda memilih Resume.`
+      ],
+      actions: [
+        { label: 'Ya, Jeda Sekarang', icon: 'pause', value: true, className: 'btn btn-secondary' },
+        { label: 'Batal', value: false, className: 'btn btn-ghost' }
+      ],
+      dismissValue: false
+    });
+    if (!confirmPause) return;
+    setAdminLiveSyncPaused(true);
+    showToast('Live sync dijeda. Data hanya disimpan lokal.', 'warning', 3800);
+    return;
+  }
+
+  if (actionChoice === 'resume') {
+    const hasImported = Boolean(currentBadgeText);
+    const confirmResume = await showModal({
+      type: hasImported ? 'warning' : 'info',
+      title: hasImported ? 'Peringatan: File Import Masih Aktif' : 'Konfirmasi Lanjutkan Live Sync',
+      paragraphs: [
+        hasImported
+          ? `File "${currentBadgeText}" masih termuat di editor. Melanjutkan Live sync akan langsung mengirim data file tersebut ke cloud (${FIRESTORE_ADMIN_COLLECTION}/${docId}) dan menimpa data sebelumnya.`
+          : `Lanjutkan Live sync untuk ${opName} ke cloud (${FIRESTORE_ADMIN_COLLECTION}/${docId})?`
+      ],
+      actions: [
+        { label: hasImported ? 'Ya, Sinkronkan & Resume' : 'Ya, Lanjutkan', icon: 'play', value: true, className: 'btn btn-primary' },
+        { label: 'Batal', value: false, className: 'btn btn-ghost' }
+      ],
+      dismissValue: false
+    });
+    if (!confirmResume) return;
+
+    setAdminLiveSyncPaused(false);
+    if (getFilledCellCount() > 0 || hasImported) {
+      const ok = await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+      if (ok) {
+        showToast(`Live sync aktif. Data ${opName} disinkronkan ke cloud.`, 'success', 3800);
+      } else {
+        showToast('Live sync aktif, namun sinkronisasi ke cloud gagal.', 'warning', 4200);
+      }
+    } else {
+      const pulled = await autoPullAdminDocIfEmpty(currentOperatorKey, { initIfEmpty: true });
+      if (!pulled) {
+        showToast(`Live sync aktif untuk ${opName}.`, 'success', 3600);
+      }
+    }
+  }
+}
+
 async function openVersionCheckModal() {
   triggerHaptic(10);
   if (activeModalResolver) {
@@ -1706,9 +2345,9 @@ function updateDraftSavedIndicator(visible, timestampInput = null) {
 
   const textEl = document.getElementById('draftSavedText');
   if (textEl) {
-    textEl.textContent = `Draft tersimpan (${timeStr})`;
+    textEl.textContent = `Auto-save (${timeStr})`;
   } else {
-    badge.textContent = `Draft tersimpan (${timeStr})`;
+    badge.textContent = `Auto-save (${timeStr})`;
   }
   badge.classList.add('visible', 'pulse');
 
@@ -1878,7 +2517,7 @@ function updateFilledStats() {
 
   const badge = document.getElementById('filledCountBadge');
   if (badge) {
-    badge.textContent = `Terisi: ${filled} / ${total} Cell`;
+    badge.textContent = `Terisi: ${filled} / ${total}`;
     if (total > 0 && filled === total) {
       badge.classList.add('complete');
     } else {
@@ -1905,12 +2544,17 @@ function updateLayoutContainerVisibility() {
   }
 }
 
-async function loadParameter(operatorKey) {
+async function loadParameter(operatorKey, options = {}) {
   if (!operatorKey) return;
 
+  cancelPendingAdminLiveSync();
   flushPendingDraftSave();
   const reqId = ++loadRequestId;
   currentOperatorKey = operatorKey;
+  if (adminModeUnlocked && !adminLiveSyncPaused) {
+    adminLiveSyncState = 'idle';
+  }
+  refreshLiveSyncPillUI();
   const errorBox = document.getElementById('loadErrorBox');
   if (errorBox) errorBox.style.display = 'none';
 
@@ -1991,6 +2635,10 @@ async function loadParameter(operatorKey) {
     if (hCont) hCont.classList.remove('table-fade-switching');
     if (vCont) vCont.classList.remove('table-fade-switching');
   });
+
+  if (!options.skipAdminAutoPull && adminModeUnlocked && !adminLiveSyncPaused && !currentBadgeText && getFilledCellCount() === 0 && currentParameters.length > 0) {
+    await autoPullAdminDocIfEmpty(operatorKey);
+  }
 }
 
 function createCellControl(item, idx) {
@@ -2039,6 +2687,7 @@ function createCellControl(item, idx) {
       select.classList.toggle('cell-warning', !isEmptyCellValue(val) && !choiceOpts.includes(val));
       updateFilledStats();
       saveDraftToStorage();
+      scheduleAdminLiveSync(450);
     });
 
     select.addEventListener('keydown', (e) => {
@@ -2084,6 +2733,7 @@ function createCellControl(item, idx) {
       input.classList.remove('cell-warning');
       updateFilledStats();
       saveDraftToStorage(false);
+      scheduleAdminLiveSync(750);
       return;
     }
 
@@ -2108,6 +2758,7 @@ function createCellControl(item, idx) {
     input.classList.toggle('cell-warning', !tempValid);
     updateFilledStats();
     saveDraftToStorage(false);
+    scheduleAdminLiveSync(750);
   });
 
   input.addEventListener('blur', () => {
@@ -2120,6 +2771,7 @@ function createCellControl(item, idx) {
       input.classList.remove('cell-warning');
       updateFilledStats();
       flushPendingDraftSave();
+      flushPendingAdminLiveSync();
       return;
     }
     let val = currentValues[item.id] || '';
@@ -2132,6 +2784,7 @@ function createCellControl(item, idx) {
     input.classList.toggle('cell-empty', isEmptyCellValue(val));
     input.classList.toggle('cell-warning', !isEmptyCellValue(val) && !isValidNumericValue(val));
     flushPendingDraftSave();
+    flushPendingAdminLiveSync();
   });
 
   input.addEventListener('keydown', (e) => {
@@ -2376,6 +3029,7 @@ function jumpToNextEmpty() {
 }
 
 function clearWorkspaceData() {
+  cancelPendingAdminLiveSync();
   cancelPendingDraftSave();
   currentValues = {};
   currentChecked = {};
@@ -2410,6 +3064,9 @@ async function unloadActiveFileConfirm() {
   if (!confirmed) return;
   clearWorkspaceData();
   showToast('File aktif dilepas & tabel dikosongkan', 'success');
+  if (adminModeUnlocked) {
+    await autoPullAdminDocIfEmpty(currentOperatorKey);
+  }
 }
 
 async function resetFormConfirm() {
@@ -2433,6 +3090,9 @@ async function resetFormConfirm() {
 
   if (!confirmed) return;
   clearWorkspaceData();
+  if (adminModeUnlocked && !adminLiveSyncPaused) {
+    await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+  }
   showToast(`Isian ${opName} berhasil direset`, 'success');
 }
 
@@ -2628,7 +3288,7 @@ async function importData(event) {
           if (targetOpKey !== currentOperatorKey) {
             const opSelect = document.getElementById('selectOperator');
             if (opSelect) opSelect.value = targetOpKey;
-            await loadParameter(targetOpKey);
+            await loadParameter(targetOpKey, { skipAdminAutoPull: true });
             if (currentParameters.length === 0) {
               showToast(`Gagal memuat parameter ${OPERATOR_SHORT_NAMES[targetOpKey] || targetOpKey}.`, 'error', 4200);
               return;
@@ -2637,7 +3297,11 @@ async function importData(event) {
         }
 
         const populatedCount = applyDilocAutomatorPreset(json.cells, file.name);
-        showToast(`Import "${file.name}" berhasil (${populatedCount} sel terisi)`, 'success');
+        if (adminModeUnlocked) {
+          showToast(`Import "${file.name}" berhasil (${populatedCount} sel) — Live sync dijeda sementara`, 'warning', 4500);
+        } else {
+          showToast(`Import "${file.name}" berhasil (${populatedCount} sel terisi)`, 'success');
+        }
         await showImportResultModal(file.name, json.cells.length, populatedCount);
         return;
       }
@@ -2680,13 +3344,17 @@ async function importData(event) {
 
           if (choice === 'switch') {
             document.getElementById('selectOperator').value = detectedOp;
-            await loadParameter(detectedOp);
+            await loadParameter(detectedOp, { skipAdminAutoPull: true });
             if (currentParameters.length === 0) return;
           }
         }
 
         const populatedCount = applyMappedValues(extractedValues, file.name, timingProfile);
-        showToast(`Import "${file.name}" berhasil (${populatedCount} sel terisi)`, 'success');
+        if (adminModeUnlocked) {
+          showToast(`Import "${file.name}" berhasil (${populatedCount} sel) — Live sync dijeda sementara`, 'warning', 4500);
+        } else {
+          showToast(`Import "${file.name}" berhasil (${populatedCount} sel terisi)`, 'success');
+        }
         await showImportResultModal(file.name, total, populatedCount);
         return;
       }
@@ -2706,7 +3374,11 @@ async function importData(event) {
           file.name,
           null
         );
-        showToast(`Import "${file.name}" berhasil (${appliedCount} sel terisi)`, 'success');
+        if (adminModeUnlocked) {
+          showToast(`Import "${file.name}" berhasil (${appliedCount} sel) — Live sync dijeda sementara`, 'warning', 4500);
+        } else {
+          showToast(`Import "${file.name}" berhasil (${appliedCount} sel terisi)`, 'success');
+        }
         await showImportResultModal(file.name, currentParameters.length, appliedCount);
         return;
       }
@@ -2715,7 +3387,11 @@ async function importData(event) {
       if (Array.isArray(json)) {
         const rawList = json.map(val => (typeof val === 'object' && val !== null) ? (val.value ?? val.val ?? '') : val);
         const populatedCount = applyMappedValues(rawList, file.name, null);
-        showToast(`Import "${file.name}" berhasil (${populatedCount} sel terisi)`, 'success');
+        if (adminModeUnlocked) {
+          showToast(`Import "${file.name}" berhasil (${populatedCount} sel) — Live sync dijeda sementara`, 'warning', 4500);
+        } else {
+          showToast(`Import "${file.name}" berhasil (${populatedCount} sel terisi)`, 'success');
+        }
         await showImportResultModal(file.name, rawList.length, populatedCount);
         return;
       }
@@ -2731,6 +3407,10 @@ async function importData(event) {
 }
 
 function applyDilocAutomatorPreset(cells, fileName) {
+  cancelPendingAdminLiveSync();
+  if (adminModeUnlocked) {
+    setAdminLiveSyncPaused(true);
+  }
   currentValues = {};
   currentChecked = {};
   importedTimingProfile = null;
@@ -2759,6 +3439,10 @@ function applyDilocAutomatorPreset(cells, fileName) {
 }
 
 function applyMappedValues(rawValues, fileName, timingProfile = null) {
+  cancelPendingAdminLiveSync();
+  if (adminModeUnlocked) {
+    setAdminLiveSyncPaused(true);
+  }
   currentValues = {};
   currentChecked = {};
   importedTimingProfile = timingProfile;

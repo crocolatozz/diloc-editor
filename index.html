@@ -250,6 +250,62 @@
       gap: 6px;
     }
 
+    .live-sync-pill {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      line-height: 1.25;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+      transition: background-color 0.18s var(--ease-spring), border-color 0.18s var(--ease-spring), color 0.18s var(--ease-spring), transform 0.14s var(--ease-spring);
+    }
+
+    .live-sync-pill.visible {
+      display: inline-flex;
+    }
+
+    .live-sync-pill:active {
+      transform: scale(0.96);
+    }
+
+    .live-sync-pill.state-active {
+      background: rgba(16, 185, 129, 0.16);
+      border-color: rgba(16, 185, 129, 0.45);
+      color: #34d399;
+    }
+
+    .live-sync-pill.state-syncing {
+      background: rgba(14, 165, 233, 0.16);
+      border-color: rgba(14, 165, 233, 0.45);
+      color: #38bdf8;
+    }
+
+    .live-sync-pill.state-paused {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: rgba(245, 158, 11, 0.45);
+      color: #fbbf24;
+    }
+
+    .live-sync-pill.state-error {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .live-sync-pill:hover {
+        filter: brightness(1.08);
+      }
+    }
+
     .filled-badge {
       font-size: 0.79rem;
       font-weight: 700;
@@ -1135,6 +1191,43 @@
       min-width: 0;
     }
 
+    .modal-pin-input {
+      width: 100%;
+      height: 44px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-color);
+      background-color: var(--bg-input);
+      color: var(--text-main);
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.2em;
+      text-align: center;
+      outline: none;
+      transition: border-color 0.18s, box-shadow 0.18s;
+    }
+
+    .modal-pin-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
+    }
+
+    .modal-pin-error {
+      display: none;
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: #fca5a5;
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.36);
+      border-radius: 8px;
+      padding: 7px 10px;
+      line-height: 1.4;
+    }
+
+    .modal-pin-error.visible {
+      display: block;
+    }
+
     .version-meta-card {
       background: rgba(15, 23, 42, 0.72);
       border: 1px solid rgba(71, 85, 105, 0.55);
@@ -1668,8 +1761,20 @@
 
       .header-status {
         width: 100%;
-        align-items: flex-start;
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
         text-align: left;
+      }
+
+      .header-status .imported-file-info {
+        order: 1;
+      }
+
+      .header-status .live-sync-pill {
+        order: 2;
+        margin-left: auto;
       }
 
       .header-status:empty,
@@ -1883,7 +1988,7 @@
     <header>
       <div>
         <h1>
-          <span class="app-title-icon" aria-hidden="true">
+          <span id="appLogoTrigger" class="app-title-icon" aria-hidden="true">
             <svg width="38" height="38" viewBox="20 20 472 472" fill="none" xmlns="http://www.w3.org/2000/svg">
               <rect x="36" y="36" width="440" height="440" rx="84" fill="#1e293b" stroke="#10b981" stroke-width="20"/>
               <rect x="116" y="128" width="280" height="36" rx="12" fill="#10b981"/>
@@ -1895,8 +2000,8 @@
             </svg>
           </span>
           <span>DILOC Editor</span>
-          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.12.6 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
-            <span>v1.12.6</span>
+          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.13.0 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
+            <span>v1.13.0</span>
             <span class="ui-icon icon-emerald" aria-hidden="true">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
             </span>
@@ -1914,6 +2019,12 @@
         <p class="subtitle-text">Editor Preset &amp; Macro Logsheet DILOC Pabrik Urea 1B</p>
       </div>
       <div class="header-status" id="headerStatusContainer">
+        <button type="button" id="liveSyncPill" class="live-sync-pill state-active" title="Kontrol Live Sync" aria-label="Kontrol Live Sync" onclick="openLiveSyncControlModal()">
+          <span id="liveSyncIcon" class="ui-icon" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></svg>
+          </span>
+          <span id="liveSyncText">Live sync</span>
+        </button>
         <div id="importedFileInfo" class="imported-file-info">
           <span id="importedFileIcon" class="imported-file-icon" aria-hidden="true">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
@@ -1987,12 +2098,12 @@
       </div>
       <div class="toolbar-status-row" id="toolbarStatusSlot">
         <span id="filterMatchInfo" class="filter-info"></span>
-        <span id="filledCountBadge" class="filled-badge">Terisi: 0 / 0 Cell</span>
+        <span id="filledCountBadge" class="filled-badge">Terisi: 0 / 0</span>
         <span id="draftSavedBadge" class="draft-badge" aria-live="polite">
           <span class="ui-icon icon-emerald" aria-hidden="true">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
           </span>
-          <span id="draftSavedText">Draft tersimpan</span>
+          <span id="draftSavedText">Auto-save</span>
         </span>
       </div>
     </div>
@@ -2072,6 +2183,6 @@
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
   </button>
 
-  <script src="app.js?v=1.12.6"></script>
+  <script src="app.js?v=1.13.0"></script>
 </body>
 </html>
