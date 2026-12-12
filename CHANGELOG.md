@@ -1,5 +1,13 @@
 # Changelog — DILOC Editor
 
+## [v1.13.1] - 2026-12-12 (Patch)
+- **Perapian Header, Pill Versi & Label `Sync paused`**: Menghapus ikon refresh SVG dari pill versi agar lebih ringkas, mengubah label status jeda menjadi **`Sync paused`**, dan menata pill sinkronisasi agar selalu mepet kanan (sejajar baris atas bila muat di layar HP tanpa memicu *overflow-x* maupun menabrak judul/versi) sambil mempertahankan **`Terisi: X / Y`** dan **`Auto-save (DD/MM/YY HH:mm)`**.
+- **Tombol Vertikal Modal & Peringatan Draft Lokal Belum Ter-Export**: Menyusun tombol aksi modal konfirmasi unlock/resume secara vertikal (*stacked full-width*) anti-terpotong dengan tinggi modal aman di layar pendek, serta mendeteksi draft lokal (`pmr_editor_draft_v1_*`) yang belum di-export ke file fisik agar memicu konfirmasi terlebih dahulu sebelum push ke cloud (status tetap *paused* bila dibatalkan).
+- **Guard Anti `pull -> push loop`, Antrean Retry Offline, & Timestamp Sync Terakhir**: Memasang guard agar data hasil *auto-pull* cloud saat editor kosong tidak memicu *debounce write* balik ke cloud, menyimpan payload gagal akibat *offline* ke antrean `localStorage` per operator untuk dikirim otomatis saat koneksi kembali tersedia (tetap menghormati status *paused*), serta menampilkan stempel waktu sinkronisasi cloud terakhir (`DD/MM/YY HH:mm`) di modal **Kontrol Live Sync**.
+- **Pembaruan Versi & Cache PWA**: Menaikkan versi ke `v1.13.1` di UI, `manifest.json`, `package.json`, `version.json`, `README.md`, `CHANGELOG.md`, dan cache Service Worker `diloc-editor-v1.13.1` dengan tetap menjaga keamanan draft lokal.
+
+---
+
 ## [v1.13.0] - 2026-12-12 (Minor Feature)
 - **Perapian Label Pill Status (`Terisi: X / Y` & `Auto-save`)**: Menghapus kata `Cell` pada indikator jumlah sel terisi menjadi **`Terisi: X / Y`** dan mengubah label **`Draft tersimpan`** menjadi **`Auto-save (DD/MM/YY HH:mm)`** sambil mempertahankan ukuran font `0.75rem`, lebar melar natural, dan key `localStorage` draft lama agar data yang belum di-export tetap aman setelah pembaruan PWA.
 - **Mode Sinkronisasi Cloud Otomatis (Admin Mode & `Live sync`)**: Menambahkan mode otorisasi permanen per perangkat dengan pill kontrol **`Live sync`** berikon SVG di pojok kanan atas untuk menyinkronkan data per operator (`oplap_1`, `oplap_2`, `oplap_3`) ke cloud dalam format preset JSON DILOC Automator secara *debounced*.

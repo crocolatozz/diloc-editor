@@ -182,12 +182,14 @@
       background: rgba(16, 185, 129, 0.14);
       color: #34d399;
       border: 1px solid rgba(16, 185, 129, 0.38);
-      padding: 3px 9px;
+      padding: 3px 8px;
       border-radius: 999px;
       letter-spacing: 0.3px;
       display: inline-flex;
       align-items: center;
       gap: 5px;
+      white-space: nowrap;
+      flex-shrink: 0;
       cursor: pointer;
       outline: none;
       transition: background-color 0.18s var(--ease-spring), border-color 0.18s var(--ease-spring), transform 0.14s var(--ease-spring), box-shadow 0.18s var(--ease-spring);
@@ -242,21 +244,27 @@
       gap: 5px;
     }
 
+    .header-brand {
+      min-width: 0;
+    }
+
     .header-status {
       text-align: right;
       display: flex;
       flex-direction: column;
       align-items: flex-end;
       gap: 6px;
+      margin-left: auto;
+      flex-shrink: 0;
     }
 
     .live-sync-pill {
       display: none;
       align-items: center;
-      gap: 6px;
-      padding: 4px 10px;
+      gap: 5px;
+      padding: 4px 9px;
       border-radius: 999px;
-      font-size: 0.75rem;
+      font-size: 0.74rem;
       font-weight: 700;
       line-height: 1.25;
       white-space: nowrap;
@@ -1052,6 +1060,9 @@
       border-radius: 14px;
       width: 100%;
       max-width: 440px;
+      max-height: calc(100dvh - 28px);
+      display: flex;
+      flex-direction: column;
       box-shadow: 0 24px 56px rgba(2, 6, 23, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.05);
       overflow: hidden;
       opacity: 0;
@@ -1075,6 +1086,7 @@
       gap: 12px;
       padding: 16px 18px 13px;
       border-bottom: 1px solid rgba(71, 85, 105, 0.52);
+      flex-shrink: 0;
     }
 
     .modal-icon {
@@ -1127,7 +1139,8 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      max-height: 60vh;
+      flex: 1 1 auto;
+      min-height: 0;
       overflow-y: auto;
     }
 
@@ -1665,10 +1678,11 @@
     .modal-actions {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 9px;
       padding: 12px 18px 16px;
       background: rgba(15, 23, 42, 0.45);
       border-top: 1px solid var(--border-color);
+      flex-shrink: 0;
     }
 
     .modal-actions.row-layout {
@@ -1678,11 +1692,17 @@
 
     .modal-actions .btn {
       width: 100%;
+      min-height: 42px;
+      height: auto;
+      padding: 9px 14px;
+      white-space: normal;
+      text-align: center;
     }
 
     .modal-actions.row-layout .btn {
       width: auto;
       min-width: 104px;
+      white-space: nowrap;
     }
 
     @keyframes appFadeIn {
@@ -1748,38 +1768,55 @@
       }
 
       header {
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 8px;
-        margin-bottom: 12px;
-        padding-bottom: 10px;
-      }
-
-      h1 {
-        font-size: 1.28rem;
-      }
-
-      .header-status {
-        width: 100%;
         flex-direction: row;
         flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        text-align: left;
+        gap: 6px 8px;
+        margin-bottom: 12px;
+        padding-bottom: 10px;
       }
 
-      .header-status .imported-file-info {
+      .header-brand,
+      .header-status {
+        display: contents;
+      }
+
+      h1 {
         order: 1;
+        flex: 0 0 auto;
+        max-width: 100%;
+        min-width: 0;
+        font-size: 1.24rem;
+        gap: 7px;
+      }
+
+      .app-title-icon {
+        width: 34px;
+        height: 34px;
+      }
+
+      .app-title-icon svg {
+        width: 34px;
+        height: 34px;
       }
 
       .header-status .live-sync-pill {
         order: 2;
         margin-left: auto;
+        flex-shrink: 0;
       }
 
-      .header-status:empty,
-      .header-status:not(:has(.visible)) {
-        display: none;
+      .subtitle-text {
+        order: 3;
+        flex: 1 0 100%;
+        margin-top: 0;
+      }
+
+      .header-status .imported-file-info {
+        order: 4;
+        margin-top: 2px;
+        max-width: 100%;
       }
 
       .imported-file-name {
@@ -1986,7 +2023,7 @@
 
   <div class="app-container">
     <header>
-      <div>
+      <div class="header-brand">
         <h1>
           <span id="appLogoTrigger" class="app-title-icon" aria-hidden="true">
             <svg width="38" height="38" viewBox="20 20 472 472" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -2000,11 +2037,8 @@
             </svg>
           </span>
           <span>DILOC Editor</span>
-          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.13.0 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
-            <span>v1.13.0</span>
-            <span class="ui-icon icon-emerald" aria-hidden="true">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-            </span>
+          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.13.1 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
+            <span>v1.13.1</span>
             <span id="versionNotifDot" class="version-notif-dot" aria-hidden="true"></span>
           </button>
           <span id="offlineBadge" class="offline-pill">
@@ -2183,6 +2217,6 @@
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
   </button>
 
-  <script src="app.js?v=1.13.0"></script>
+  <script src="app.js?v=1.13.1"></script>
 </body>
 </html>
