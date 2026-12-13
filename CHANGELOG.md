@@ -1,5 +1,13 @@
 # Changelog — DILOC Editor
 
+## [v1.14.0] - 2026-12-13 (Minor Feature)
+- **Stabilitas Visual Pencarian & Empty State (Ikon SVG + Caption, Tanpa Toast)**: Menjaga tinggi wadah daftar hasil dengan `min-height: clamp(300px, 52vh, 460px)` serta `overflow-anchor: none` saat pencarian aktif agar tampilan tidak kolaps atau melompat ketika hasil sedikit/kosong dan *keyboard* terbuka (tanpa memicu `scrollTo` otomatis atau melepas fokus *input*), menampilkan blok *empty state* berikon SVG kaca pembesar beserta *caption* *keyword* tidak ditemukan, dan menghapus *toast* peringatan pencarian kosong.
+- **Dismiss Cepat Notification Toast (`×` & *Swipe Up*)**: Menambahkan tombol tutup **`×`** di sisi kanan seluruh *notification toast* PWA (`e.stopPropagation()`), mendukung gesture ***swipe up*** (`deltaY <= -28px`, `touch-action: none`) dengan pemblokir klik tidak sengaja pada elemen anak saat *swipe* aktif, serta selalu membersihkan *auto-dismiss timer* lama saat penutupan manual atau pergantian *toast* dengan posisi tetap menghormati `env(safe-area-inset-top, 0px)`.
+- **Penekanan Label di Modal `Kontrol Live Sync`**: Memisahkan bagian label sebelum tanda titik dua (`Target Operator:`, `Dokumen Cloud:`, `Status Saat Ini:`, `Sync Terakhir:`, dan baris terkait) dengan cetak tebal dan warna teks lebih tegas terhadap nilai di sebelahnya tanpa mengubah tata letak atau tinggi modal.
+- **Pembaruan Versi & Cache PWA**: Menaikkan versi ke `v1.14.0` di UI, `manifest.json`, `package.json`, `version.json`, `README.md`, `CHANGELOG.md`, dan cache Service Worker `diloc-editor-v1.14.0`, sambil mempertahankan key draft lokal (`pmr_editor_draft_v1_*`), antrean *retry* offline (`diloc_admin_retry_v1_<op>`), dan seluruh fitur `v1.13.2`.
+
+---
+
 ## [v1.13.2] - 2026-12-13 (Patch)
 - **Safe Area Atas & Bawah Modal Changelog di PWA iOS**: Memulai posisi `.modal-overlay` di `top: var(--ios-top-clearance)` lengkap dengan padding aman `env(safe-area-inset-top/right/bottom/left)` serta membatasi tinggi `.modal-card` agar selaras dengan *safe area* halaman utama—mencegah modal **Info Versi & Riwayat Update** mentok ke *status bar*, menghindari efek *blur* menabrak area atas, dan menjaga area *changelog* tetap *scrollable* secara presisi dengan tombol **Tutup** tetap terlihat nyaman di bawah.
 - **Pembaruan Versi & Cache PWA**: Menaikkan versi ke `v1.13.2` di UI, `manifest.json`, `package.json`, `version.json`, `README.md`, `CHANGELOG.md`, dan cache Service Worker `diloc-editor-v1.13.2`, sambil mempertahankan key `localStorage` draft (`pmr_editor_draft_v1_*`), antrean *retry* offline, dan seluruh proteksi fitur `v1.13.1`.

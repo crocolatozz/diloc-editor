@@ -1,4 +1,4 @@
-const APP_VERSION = '1.13.2';
+const APP_VERSION = '1.14.0';
 const MASTER_SCHEMA_VERSION = '1.12.2';
 const VERSION_STORAGE_KEY = 'pmr_editor_installed_version';
 const POST_UPDATE_TOAST_KEY = 'pmr_editor_post_update_reload';
@@ -21,9 +21,9 @@ const EXPECTED_OPERATOR_COUNTS = {
   operator3: 45
 };
 const UPDATE_HIGHLIGHTS = [
-  'Penambahan safe area atas & bawah pada modal Info Versi & Riwayat Update di PWA iOS agar tidak mentok status bar maupun menimbulkan blur di area atas',
-  'Konten changelog tetap scrollable menyesuaikan tinggi ruang kartu modal sambil menjaga tombol aksi bawah tetap aman',
-  'Pemeliharaan penuh draft lokal (pmr_editor_draft_v1_*), antrean retry offline, dan seluruh proteksi Live sync'
+  'Stabilitas visual saat pencarian dengan wadah daftar hasil ber-min-height, overflow-anchor: none, serta tampilan empty state ikon SVG + caption tanpa toast peringatan',
+  'Kontrol tutup cepat notification toast PWA lewat tombol silang (×) di sisi kanan dan gesture swipe up dengan pembersihan timer otomatis',
+  'Pembedaan gaya visual cetak tebal dan kontras label pada daftar info modal Kontrol Live Sync'
 ];
 
 const SVG_ICON_PATHS = {
@@ -75,7 +75,6 @@ let modalCleanupFn = null;
 let swRegistration = null;
 let swHadControllerOnBoot = Boolean('serviceWorker' in navigator && navigator.serviceWorker.controller);
 let manualUpdateState = null;
-let bgUpdatePromptShown = false;
 let bgUpdateToastShown = false;
 let pendingRemoteVersion = null;
 let lastRemoteCheckAt = 0;
@@ -83,8 +82,6 @@ let isReloadScheduled = false;
 let activeToastTimer = null;
 let activeToastRemoveTimer = null;
 let activeToastEl = null;
-let searchNoMatchToastTimer = null;
-let lastSearchNoMatchQuery = '';
 let masterSyncStatus = 'local'; // 'local' | 'synced'
 let isPushingMaster = false;
 let activeModalSyncUpdater = null;
@@ -207,7 +204,7 @@ window.addEventListener('resize', () => {
 
 /* ================= TOAST NOTIFICATION & ANTI-FLICKER TRANSITIONS ================= */
 
-function dismissActiveToast(immediate = false) {
+function dismissActiveToast(immediate = false, reason = 'default') {
   if (activeToastTimer) {
     clearTimeout(activeToastTimer);
     activeToastTimer = null;
@@ -216,53 +213,213 @@ function dismissActiveToast(immediate = false) {
     clearTimeout(activeToastRemoveTimer);
     activeToastRemoveTimer = null;
   }
-  if (!activeToastEl) return;
+  const region = document.getElementById('appToastRegion');
+  if (!activeToastEl) {
+    if (immediate && region) region.innerHTML = '';
+    return;
+  }
   const el = activeToastEl;
   activeToastEl = null;
   if (immediate) {
     if (el.parentNode) el.parentNode.removeChild(el);
+    if (region) region.innerHTML = '';
     return;
   }
-  el.classList.remove('visible');
-  el.classList.add('leaving');
+  el.classList.remove('visible', 'swiping');
+  el.style.removeProperty('transform');
+  el.style.removeProperty('opacity');
+  el.classList.add(reason === 'swipe-up' ? 'leaving-swipe-up' : 'leaving');
   activeToastRemoveTimer = setTimeout(() => {
     activeToastRemoveTimer = null;
     if (el.parentNode) el.parentNode.removeChild(el);
   }, 240);
 }
 
-function showToast(message, variant = 'success', duration = 3400) {
+function attachToastSwipeDismiss(toast) {
+  let isDragging = false;
+  let didSwipe = false;
+  let startY = 0;
+  let lastDeltaY = 0;
+  let activePointerId = null;
+  let suppressClickUntil = 0;
+
+  const beginDrag = (clientY) => {
+    isDragging = true;
+    didSwipe = false;
+    startY = clientY;
+    lastDeltaY = 0;
+  };
+
+  const moveDrag = (clientY) => {
+    if (!isDragging) return;
+    const dy = clientY - startY;
+    lastDeltaY = dy;
+    if (Math.abs(dy) > 12) {
+      didSwipe = true;
+    }
+    if (didSwipe && dy < -12) {
+      toast.classList.add('swiping');
+      const clampedY = Math.max(dy, -110);
+      const progress = Math.min(1, Math.abs(clampedY) / 72);
+      toast.style.transform = `translateY(${clampedY}px) scale(${(1 - progress * 0.03).toFixed(3)})`;
+      toast.style.opacity = String(Math.max(0.18, 1 - progress * 0.82));
+    } else if (didSwipe) {
+      toast.style.transform = 'translateY(0) scale(1)';
+      toast.style.opacity = '1';
+    }
+  };
+
+  const endDrag = (cancelled = false) => {
+    if (!isDragging) return;
+    isDragging = false;
+    activePointerId = null;
+    toast.classList.remove('swiping');
+
+    if (!cancelled && lastDeltaY <= -28) {
+      suppressClickUntil = Date.now() + 450;
+      triggerHaptic(8);
+      dismissActiveToast(false, 'swipe-up');
+      return;
+    }
+
+    if (didSwipe && Math.abs(lastDeltaY) > 12) {
+      suppressClickUntil = Date.now() + 350;
+    }
+    toast.style.removeProperty('transform');
+    toast.style.removeProperty('opacity');
+  };
+
+  // Block accidental clicks on toast or child buttons ONLY when a real swipe (> 12px) occurred
+  toast.addEventListener('click', (e) => {
+    if (Date.now() < suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === 'function') {
+        e.stopImmediatePropagation();
+      }
+    }
+  }, true);
+
+  // Only prevent page scrolling during an active vertical swipe (> 12px), never on ordinary button taps
+  toast.addEventListener('touchmove', (e) => {
+    if (isDragging && didSwipe && e.cancelable) {
+      e.preventDefault();
+    }
+  }, { passive: false });
+
+  if ('PointerEvent' in window) {
+    toast.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      activePointerId = e.pointerId;
+      beginDrag(e.clientY);
+    });
+    toast.addEventListener('pointermove', (e) => {
+      if (!isDragging || e.pointerId !== activePointerId) return;
+      moveDrag(e.clientY);
+    });
+    toast.addEventListener('pointerup', (e) => {
+      if (!isDragging || e.pointerId !== activePointerId) return;
+      endDrag(false);
+    });
+    toast.addEventListener('pointercancel', (e) => {
+      if (!isDragging || e.pointerId !== activePointerId) return;
+      endDrag(true);
+    });
+  } else {
+    toast.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches.length === 1) {
+        beginDrag(e.touches[0].clientY);
+      }
+    }, { passive: true });
+    toast.addEventListener('touchmove', (e) => {
+      if (isDragging && e.touches && e.touches.length === 1) {
+        moveDrag(e.touches[0].clientY);
+      }
+    }, { passive: true });
+    toast.addEventListener('touchend', () => endDrag(false));
+    toast.addEventListener('touchcancel', () => endDrag(true));
+  }
+}
+
+function showToast(message, variant = 'success', duration = 3400, options = {}) {
   const region = document.getElementById('appToastRegion');
   if (!region || !message) return;
 
-  // Smart replace: remove any active toast immediately so table is never stacked over
+  // Smart replace: remove any active toast & clear previous timers immediately
   dismissActiveToast(true);
 
   const safeVariant = ['success', 'info', 'warning', 'error'].includes(variant) ? variant : 'success';
   const iconName = safeVariant === 'success'
     ? 'checkCircle'
     : (safeVariant === 'info' ? 'loader' : (safeVariant === 'warning' ? 'alertTriangle' : 'alertOctagon'));
+  const actions = (options && Array.isArray(options.actions)) ? options.actions : [];
 
   const toast = document.createElement('div');
-  toast.className = `app-toast ${safeVariant}`;
+  toast.className = `app-toast ${safeVariant}${actions.length > 0 ? ' has-actions' : ''}`;
   toast.setAttribute('role', safeVariant === 'error' ? 'alert' : 'status');
-  toast.title = 'Ketuk untuk menutup notifikasi';
+  toast.title = 'Ketuk atau geser ke atas untuk menutup notifikasi';
 
   const iconBox = document.createElement('span');
   iconBox.className = 'app-toast-icon';
   iconBox.setAttribute('aria-hidden', 'true');
   iconBox.appendChild(createSvgIcon(iconName, 16, safeVariant === 'info' ? 'svg-spin' : ''));
 
+  const contentWrap = document.createElement('div');
+  contentWrap.className = 'app-toast-content';
+
   const msgSpan = document.createElement('span');
   msgSpan.className = 'app-toast-msg';
   msgSpan.textContent = message;
+  contentWrap.appendChild(msgSpan);
 
-  toast.appendChild(iconBox);
-  toast.appendChild(msgSpan);
-  toast.addEventListener('click', () => {
+  if (actions.length > 0) {
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'app-toast-actions';
+    actions.forEach((act) => {
+      if (!act || !act.label) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `app-toast-action ${act.variant === 'primary' ? 'primary' : 'secondary'}`;
+      if (act.icon) {
+        btn.appendChild(createSvgIcon(act.icon, 13));
+      }
+      const lbl = document.createElement('span');
+      lbl.textContent = act.label;
+      btn.appendChild(lbl);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        triggerHaptic(10);
+        if (typeof act.onClick === 'function') {
+          act.onClick(e);
+        }
+      });
+      actionsRow.appendChild(btn);
+    });
+    contentWrap.appendChild(actionsRow);
+  }
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'app-toast-close';
+  closeBtn.setAttribute('aria-label', 'Tutup notifikasi');
+  closeBtn.title = 'Tutup notifikasi';
+  closeBtn.appendChild(createSvgIcon('x', 14));
+  closeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
     triggerHaptic(8);
     dismissActiveToast(false);
   });
+
+  toast.appendChild(iconBox);
+  toast.appendChild(contentWrap);
+  toast.appendChild(closeBtn);
+  attachToastSwipeDismiss(toast);
+  if (actions.length === 0) {
+    toast.addEventListener('click', () => {
+      triggerHaptic(8);
+      dismissActiveToast(false);
+    });
+  }
 
   region.appendChild(toast);
   activeToastEl = toast;
@@ -379,6 +536,34 @@ async function fetchRemoteVersionInfo(timeoutMs = 4500) {
   }
 }
 
+function showUpdateAvailableToast(remoteVer = null) {
+  if (bgUpdateToastShown) return;
+  bgUpdateToastShown = true;
+  const label = remoteVer
+    ? `Pembaruan v${remoteVer} tersedia dan siap diterapkan.`
+    : 'Pembaruan aplikasi siap diterapkan.';
+  showToast(label, 'warning', 0, {
+    actions: [
+      {
+        label: 'Update',
+        icon: 'refresh',
+        variant: 'primary',
+        onClick: () => {
+          dismissActiveToast(false);
+          applyPendingPwaUpdate();
+        }
+      },
+      {
+        label: 'Tunda',
+        variant: 'secondary',
+        onClick: () => {
+          dismissActiveToast(false);
+        }
+      }
+    ]
+  });
+}
+
 async function checkBackgroundRemoteUpdate(force = false) {
   if (!navigator.onLine) return;
   const now = Date.now();
@@ -391,13 +576,7 @@ async function checkBackgroundRemoteUpdate(force = false) {
   if (compareSemver(remoteVer, APP_VERSION) > 0) {
     pendingRemoteVersion = remoteVer;
     setVersionNotifDot(true, remoteVer);
-    if (!bgUpdateToastShown) {
-      bgUpdateToastShown = true;
-      showToast(`Pembaruan v${remoteVer} tersedia. Ketuk tombol versi untuk memperbarui.`, 'warning', 4500);
-    }
-    if (!bgUpdatePromptShown && !activeModalResolver) {
-      showAppUpdateCard({ newVer: remoteVer });
-    }
+    showUpdateAvailableToast(remoteVer);
   }
 }
 
@@ -442,13 +621,7 @@ function initPwaForceUpdate() {
 
       const notifyBackgroundSwReady = () => {
         setVersionNotifDot(true, pendingRemoteVersion || '');
-        if (!bgUpdateToastShown) {
-          bgUpdateToastShown = true;
-          showToast('Pembaruan aplikasi siap diterapkan. Ketuk tombol versi untuk memperbarui.', 'warning', 4500);
-        }
-        if (!manualUpdateState && !activeModalResolver) {
-          showAppUpdateCard({ newVer: pendingRemoteVersion || null });
-        }
+        showUpdateAvailableToast(pendingRemoteVersion || null);
       };
 
       // Keep waiting SW in waiting state until user explicitly taps Update
@@ -470,6 +643,13 @@ function initPwaForceUpdate() {
 
       let refreshing = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (manualUpdateState && typeof manualUpdateState.onControllerChanged === 'function') {
+          if (refreshing) return;
+          refreshing = true;
+          manualUpdateState.onControllerChanged();
+          return;
+        }
+
         if (!swHadControllerOnBoot) {
           swHadControllerOnBoot = true;
           return;
@@ -477,13 +657,8 @@ function initPwaForceUpdate() {
         if (refreshing) return;
         refreshing = true;
 
-        if (manualUpdateState && typeof manualUpdateState.onControllerChanged === 'function') {
-          manualUpdateState.onControllerChanged();
-          return;
-        }
-
         // Never auto-reload without explicit Update confirmation
-        bgUpdatePromptShown = false;
+        bgUpdateToastShown = false;
         notifyBackgroundSwReady();
       });
 
@@ -519,15 +694,19 @@ async function applyPendingPwaUpdate() {
   }
 
   const activateAndReload = (waitingWorker) => {
-    manualUpdateState = {
-      onControllerChanged: () => {
-        fadeOutAndReload();
+    let fallbackTimer = null;
+    const triggerReloadOnce = () => {
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
       }
+      fadeOutAndReload();
+    };
+    manualUpdateState = {
+      onControllerChanged: triggerReloadOnce
     };
     waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-    setTimeout(() => {
-      fadeOutAndReload();
-    }, 1800);
+    fallbackTimer = setTimeout(triggerReloadOnce, 1500);
   };
 
   if (reg && reg.waiting) {
@@ -535,9 +714,8 @@ async function applyPendingPwaUpdate() {
     return;
   }
 
-  if (reg && reg.installing) {
+  const waitForInstalling = (installingWorker) => {
     showToast('Menyiapkan aset versi terbaru...', 'info', 3000);
-    const installingWorker = reg.installing;
     const onStateChange = () => {
       if (installingWorker.state === 'installed') {
         installingWorker.removeEventListener('statechange', onStateChange);
@@ -549,6 +727,10 @@ async function applyPendingPwaUpdate() {
       }
     };
     installingWorker.addEventListener('statechange', onStateChange);
+  };
+
+  if (reg && reg.installing) {
+    waitForInstalling(reg.installing);
     return;
   }
 
@@ -559,37 +741,14 @@ async function applyPendingPwaUpdate() {
         activateAndReload(reg.waiting);
         return;
       }
+      if (reg.installing) {
+        waitForInstalling(reg.installing);
+        return;
+      }
     } catch (_) {}
   }
 
   fadeOutAndReload();
-}
-
-async function showAppUpdateCard({ newVer = null } = {}) {
-  if (bgUpdatePromptShown) return;
-  bgUpdatePromptShown = true;
-
-  const targetVerLabel = newVer ? `v${newVer}` : 'Terbaru';
-  const title = `Update ${targetVerLabel} Tersedia`;
-  const intro = `Versi baru DILOC Editor${newVer ? ` (v${newVer})` : ''} sudah diunduh di latar belakang. Tekan Update untuk menerapkan tampilan terbaru.`;
-
-  const choice = await showModal({
-    type: 'success',
-    isUpdateCard: true,
-    title,
-    paragraphs: [intro],
-    bullets: [],
-    bulletStyle: 'success',
-    actions: [
-      { label: 'Update', icon: 'refresh', value: 'reload', className: 'btn btn-primary' },
-      { label: 'Nanti Saja', value: 'later', className: 'btn btn-ghost' }
-    ],
-    dismissValue: 'later'
-  });
-
-  if (choice === 'reload') {
-    await applyPendingPwaUpdate();
-  }
 }
 
 function parseAllChangelogSections(markdownText) {
@@ -1898,18 +2057,16 @@ async function openLiveSyncControlModal() {
   const lastSyncMeta = getAdminLastSyncMeta(currentOperatorKey);
 
   const bullets = [
-    `Target Operator: ${opName}`,
-    `Dokumen Cloud: ${FIRESTORE_ADMIN_COLLECTION} / ${docId}`,
-    `Status Saat Ini: ${statusLabel}`,
-    lastSyncMeta
-      ? `Sync Terakhir: ${lastSyncMeta.formatted}`
-      : 'Sync Terakhir: Belum pernah tersinkronkan'
+    { label: 'Target Operator:', value: opName },
+    { label: 'Dokumen Cloud:', value: `${FIRESTORE_ADMIN_COLLECTION} / ${docId}` },
+    { label: 'Status Saat Ini:', value: statusLabel },
+    { label: 'Sync Terakhir:', value: lastSyncMeta ? lastSyncMeta.formatted : 'Belum pernah tersinkronkan' }
   ];
   if (hasPendingAdminRetry(currentOperatorKey)) {
-    bullets.push('Antrean Offline: Perubahan tertunda menunggu internet');
+    bullets.push({ label: 'Antrean Offline:', value: 'Perubahan tertunda menunggu internet' });
   }
   if (currentBadgeText) {
-    bullets.push(`File Terload: ${currentBadgeText}`);
+    bullets.push({ label: 'File Terload:', value: currentBadgeText });
   }
 
   const actionChoice = await showModal({
@@ -2247,7 +2404,7 @@ async function openVersionCheckModal() {
     worker.postMessage({ type: 'SKIP_WAITING' });
     reloadFallbackId = setTimeout(() => {
       performCleanReload();
-    }, 2500);
+    }, 1500);
   };
 
   const attachWorkerWatcher = (worker) => {
@@ -2512,7 +2669,7 @@ function showModal({
 
       const ul = document.createElement('ul');
       ul.className = `modal-bullets ${bulletStyle === 'success' ? 'success-list' : ''}`;
-      bullets.forEach((bText) => {
+      bullets.forEach((bulletItem) => {
         const li = document.createElement('li');
         const bulletIconBox = document.createElement('span');
         bulletIconBox.className = `modal-bullet-icon ${bulletVariant}`;
@@ -2521,7 +2678,20 @@ function showModal({
 
         const bulletTextSpan = document.createElement('span');
         bulletTextSpan.className = 'modal-bullet-text';
-        bulletTextSpan.textContent = bText;
+
+        if (bulletItem && typeof bulletItem === 'object' && 'label' in bulletItem) {
+          const labelSpan = document.createElement('span');
+          labelSpan.className = 'modal-bullet-label';
+          labelSpan.textContent = String(bulletItem.label || '');
+          const valueSpan = document.createElement('span');
+          valueSpan.className = 'modal-bullet-value';
+          valueSpan.textContent = String(bulletItem.value ?? '');
+          bulletTextSpan.appendChild(labelSpan);
+          bulletTextSpan.appendChild(document.createTextNode(' '));
+          bulletTextSpan.appendChild(valueSpan);
+        } else {
+          bulletTextSpan.textContent = String(bulletItem ?? '');
+        }
 
         li.appendChild(bulletIconBox);
         li.appendChild(bulletTextSpan);
@@ -3379,15 +3549,45 @@ async function resetFormConfirm() {
   showToast(`Isian ${opName} berhasil direset`, 'success');
 }
 
+function syncSearchEmptyAndTableVisibility(hasActiveQuery, matchCount, rawQuery) {
+  const resultsBody = document.getElementById('tableResultsBody');
+  const emptyStateEl = document.getElementById('searchEmptyState');
+  const emptyCaptionEl = document.getElementById('searchEmptyCaption');
+  const hCont = document.getElementById('excelScrollContainer');
+  const vCont = document.getElementById('verticalScrollContainer');
+
+  if (resultsBody) {
+    resultsBody.classList.toggle('search-active', Boolean(hasActiveQuery));
+  }
+
+  const isNoMatch = Boolean(hasActiveQuery && currentParameters.length > 0 && matchCount === 0);
+
+  if (emptyStateEl) {
+    emptyStateEl.classList.toggle('visible', isNoMatch);
+  }
+
+  if (isNoMatch && emptyCaptionEl) {
+    emptyCaptionEl.textContent = '';
+    emptyCaptionEl.appendChild(document.createTextNode('Tidak ada tag atau equipment yang cocok dengan '));
+    const kwSpan = document.createElement('strong');
+    kwSpan.className = 'search-empty-keyword';
+    kwSpan.textContent = `"${rawQuery}"`;
+    emptyCaptionEl.appendChild(kwSpan);
+    emptyCaptionEl.appendChild(document.createTextNode('.'));
+  }
+
+  if (isNoMatch) {
+    if (hCont) hCont.style.display = 'none';
+    if (vCont) vCont.style.display = 'none';
+  } else {
+    updateLayoutContainerVisibility();
+  }
+}
+
 function clearSearch() {
   triggerHaptic(8);
   const searchInput = document.getElementById('searchInput');
   if (searchInput) searchInput.value = '';
-  lastSearchNoMatchQuery = '';
-  if (searchNoMatchToastTimer) {
-    clearTimeout(searchNoMatchToastTimer);
-    searchNoMatchToastTimer = null;
-  }
   filterParameters();
 }
 
@@ -3395,15 +3595,11 @@ function filterParameters() {
   const searchInput = document.getElementById('searchInput');
   const clearBtn = document.getElementById('clearSearchBtn');
   const filterInfo = document.getElementById('filterMatchInfo');
-  const query = searchInput ? searchInput.value.toLowerCase().trim() : '';
+  const rawQuery = searchInput ? searchInput.value.trim() : '';
+  const query = rawQuery.toLowerCase();
 
   if (clearBtn) {
     clearBtn.style.display = query ? 'inline-flex' : 'none';
-  }
-
-  if (searchNoMatchToastTimer) {
-    clearTimeout(searchNoMatchToastTimer);
-    searchNoMatchToastTimer = null;
   }
 
   let matchCount = 0;
@@ -3433,7 +3629,7 @@ function filterParameters() {
 
     if (!query) {
       if (filterInfo) filterInfo.style.display = 'none';
-      lastSearchNoMatchQuery = '';
+      syncSearchEmptyAndTableVisibility(false, currentParameters.length, '');
       return;
     }
 
@@ -3456,22 +3652,17 @@ function filterParameters() {
     }
 
     if (firstMatch) {
-      firstMatch.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      const excelCont = document.getElementById('excelScrollContainer');
+      if (excelCont && excelCont.scrollWidth > excelCont.clientWidth) {
+        const cellTd = firstMatch.closest('td');
+        if (cellTd) {
+          excelCont.scrollLeft = Math.max(0, cellTd.offsetLeft - (excelCont.clientWidth / 2) + (cellTd.offsetWidth / 2));
+        }
+      }
     }
   }
 
-  if (!query || matchCount > 0) {
-    lastSearchNoMatchQuery = '';
-  } else if (currentParameters.length > 0 && lastSearchNoMatchQuery !== query) {
-    searchNoMatchToastTimer = setTimeout(() => {
-      searchNoMatchToastTimer = null;
-      const currentQ = searchInput ? searchInput.value.toLowerCase().trim() : '';
-      if (currentQ && currentQ === query) {
-        lastSearchNoMatchQuery = currentQ;
-        showToast(`Tag atau parameter "${currentQ}" tidak ditemukan`, 'warning', 2800);
-      }
-    }, 320);
-  }
+  syncSearchEmptyAndTableVisibility(Boolean(query), matchCount, rawQuery);
 }
 
 /* ================= TIMING & MACRO PARSER ================= */

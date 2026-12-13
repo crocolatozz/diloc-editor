@@ -1210,6 +1210,16 @@
       min-width: 0;
     }
 
+    .modal-bullet-label {
+      font-weight: 700;
+      color: #f8fafc;
+    }
+
+    .modal-bullet-value {
+      font-weight: 400;
+      color: #cbd5e1;
+    }
+
     .modal-pin-input {
       width: 100%;
       height: 44px;
@@ -1530,14 +1540,14 @@
       gap: 8px;
     }
 
-    /* TOAST NOTIFICATION (VARIANTS, SMART REPLACE, TAP TO DISMISS) */
+    /* TOAST NOTIFICATION (VARIANTS, SMART REPLACE, CLOSE BUTTON & SWIPE UP) */
     .toast-region {
       position: fixed;
       top: calc(var(--ios-top-clearance) + 10px);
       left: 50%;
       transform: translateX(-50%);
       z-index: 1200;
-      width: min(calc(100% - 24px), 420px);
+      width: min(calc(100% - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)), 420px);
       display: flex;
       justify-content: center;
       pointer-events: none;
@@ -1549,7 +1559,7 @@
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 10px 13px;
+      padding: 9px 10px 9px 13px;
       border-radius: 12px;
       background: rgba(15, 23, 42, 0.96);
       backdrop-filter: blur(10px);
@@ -1561,9 +1571,16 @@
       font-weight: 500;
       line-height: 1.38;
       cursor: pointer;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
       opacity: 0;
       transform: translateY(-14px) scale(0.96);
       transition: opacity 0.24s var(--ease-spring), transform 0.28s var(--ease-spring);
+    }
+
+    .app-toast.swiping {
+      transition: none;
     }
 
     .app-toast.visible {
@@ -1576,7 +1593,13 @@
       transform: translateY(-10px) scale(0.96);
     }
 
-    .app-toast:active {
+    .app-toast.leaving-swipe-up {
+      opacity: 0;
+      transform: translateY(-48px) scale(0.95);
+      pointer-events: none;
+    }
+
+    .app-toast:not(.swiping):active {
       transform: scale(0.97);
     }
 
@@ -1634,9 +1657,165 @@
       color: #fca5a5;
     }
 
-    .app-toast-msg {
+    .app-toast.has-actions {
+      align-items: flex-start;
+    }
+
+    .app-toast-content {
       flex: 1;
       min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .app-toast-msg {
+      min-width: 0;
+    }
+
+    .app-toast-actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+
+    .app-toast-action {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 7px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      border: 1px solid transparent;
+      transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s var(--ease-spring);
+    }
+
+    .app-toast-action:active {
+      transform: scale(0.95);
+    }
+
+    .app-toast-action.primary {
+      background: var(--accent);
+      color: #0f172a;
+    }
+
+    .app-toast-action.secondary {
+      background: rgba(51, 65, 85, 0.75);
+      border-color: rgba(148, 163, 184, 0.34);
+      color: #e2e8f0;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .app-toast-action.primary:hover {
+        background: var(--accent-hover);
+      }
+      .app-toast-action.secondary:hover {
+        background: rgba(71, 85, 105, 0.85);
+        border-color: rgba(148, 163, 184, 0.55);
+      }
+    }
+
+    .app-toast-close {
+      width: 30px;
+      height: 30px;
+      min-width: 30px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(51, 65, 85, 0.55);
+      color: #cbd5e1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      margin-left: 2px;
+      padding: 0;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s var(--ease-spring);
+    }
+
+    .app-toast-close:active {
+      transform: scale(0.9);
+      background: rgba(148, 163, 184, 0.28);
+      color: #ffffff;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .app-toast-close:hover {
+        background: rgba(148, 163, 184, 0.24);
+        border-color: rgba(148, 163, 184, 0.48);
+        color: #ffffff;
+      }
+    }
+
+    /* SEARCH STABILITY & EMPTY STATE */
+    .table-results-body {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .table-results-body.search-active {
+      min-height: clamp(300px, 52vh, 460px);
+      overflow-anchor: none;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .table-results-body.search-active * {
+      overflow-anchor: none;
+    }
+
+    .search-empty-state {
+      flex: 1 1 auto;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 32px 20px;
+      gap: 10px;
+      background-color: var(--bg-card);
+    }
+
+    .search-empty-state.visible {
+      display: flex;
+    }
+
+    .search-empty-icon {
+      width: 56px;
+      height: 56px;
+      border-radius: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(148, 163, 184, 0.1);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      color: #94a3b8;
+      margin-bottom: 2px;
+    }
+
+    .search-empty-title {
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: #f1f5f9;
+      line-height: 1.35;
+    }
+
+    .search-empty-caption {
+      font-size: 0.83rem;
+      color: var(--text-muted);
+      line-height: 1.48;
+      max-width: 320px;
+      word-break: break-word;
+    }
+
+    .search-empty-keyword {
+      color: #fbbf24;
+      font-weight: 600;
     }
 
     /* FLOATING SCROLL TO TOP BUTTON */
@@ -2043,8 +2222,8 @@
             </svg>
           </span>
           <span>DILOC Editor</span>
-          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.13.2 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
-            <span>v1.13.2</span>
+          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.14.0 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
+            <span>v1.14.0</span>
             <span id="versionNotifDot" class="version-notif-dot" aria-hidden="true"></span>
           </button>
           <span id="offlineBadge" class="offline-pill">
@@ -2167,31 +2346,47 @@
           </button>
         </div>
 
-        <!-- Horizontal Scrollable Excel Grid (Desktop Auto) -->
-        <div class="excel-container" id="excelScrollContainer">
-          <table class="excel-table" id="excelTable">
-            <thead>
-              <tr id="headerEquipmentRow"></tr>
-              <tr id="headerTagRow"></tr>
-              <tr id="headerUnitRow"></tr>
-            </thead>
-            <tbody>
-              <tr class="input-row" id="inputCellsRow"></tr>
-            </tbody>
-          </table>
-        </div>
+        <div class="table-results-body" id="tableResultsBody">
+          <!-- Horizontal Scrollable Excel Grid (Desktop Auto) -->
+          <div class="excel-container" id="excelScrollContainer">
+            <table class="excel-table" id="excelTable">
+              <thead>
+                <tr id="headerEquipmentRow"></tr>
+                <tr id="headerTagRow"></tr>
+                <tr id="headerUnitRow"></tr>
+              </thead>
+              <tbody>
+                <tr class="input-row" id="inputCellsRow"></tr>
+              </tbody>
+            </table>
+          </div>
 
-        <!-- Vertical Table Layout (Mobile Auto) -->
-        <div class="vertical-container" id="verticalScrollContainer" style="display: none;">
-          <table class="vertical-table" id="verticalTable">
-            <thead>
-              <tr>
-                <th>Equipment &amp; Tag</th>
-                <th class="col-val">Nilai</th>
-              </tr>
-            </thead>
-            <tbody id="verticalBodyRows"></tbody>
-          </table>
+          <!-- Vertical Table Layout (Mobile Auto) -->
+          <div class="vertical-container" id="verticalScrollContainer" style="display: none;">
+            <table class="vertical-table" id="verticalTable">
+              <thead>
+                <tr>
+                  <th>Equipment &amp; Tag</th>
+                  <th class="col-val">Nilai</th>
+                </tr>
+              </thead>
+              <tbody id="verticalBodyRows"></tbody>
+            </table>
+          </div>
+
+          <!-- Empty State for Search -->
+          <div class="search-empty-state" id="searchEmptyState" role="status" aria-live="polite">
+            <div class="search-empty-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"/>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                <line x1="8.5" y1="8.5" x2="13.5" y2="13.5"/>
+                <line x1="13.5" y1="8.5" x2="8.5" y2="13.5"/>
+              </svg>
+            </div>
+            <div class="search-empty-title" id="searchEmptyTitle">Parameter tidak ditemukan</div>
+            <p class="search-empty-caption" id="searchEmptyCaption"></p>
+          </div>
         </div>
       </div>
     </form>
@@ -2223,6 +2418,6 @@
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
   </button>
 
-  <script src="app.js?v=1.13.2"></script>
+  <script src="app.js?v=1.14.0"></script>
 </body>
 </html>
