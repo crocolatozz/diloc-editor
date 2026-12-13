@@ -1033,7 +1033,10 @@
     /* CUSTOM MODAL SYSTEM */
     .modal-overlay {
       position: fixed;
-      inset: 0;
+      top: var(--ios-top-clearance);
+      right: 0;
+      bottom: 0;
+      left: 0;
       z-index: 1000;
       background: rgba(2, 6, 23, 0.78);
       backdrop-filter: blur(4px);
@@ -1041,7 +1044,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 16px;
+      padding: 12px max(16px, env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
       opacity: 0;
       visibility: hidden;
       pointer-events: none;
@@ -1060,7 +1063,8 @@
       border-radius: 14px;
       width: 100%;
       max-width: 440px;
-      max-height: calc(100dvh - 28px);
+      min-height: 0;
+      max-height: calc(100dvh - var(--ios-top-clearance) - env(safe-area-inset-bottom, 0px) - 28px);
       display: flex;
       flex-direction: column;
       box-shadow: 0 24px 56px rgba(2, 6, 23, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.05);
@@ -1142,6 +1146,8 @@
       flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
     }
 
     .modal-bullets {
@@ -2037,8 +2043,8 @@
             </svg>
           </span>
           <span>DILOC Editor</span>
-          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.13.1 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
-            <span>v1.13.1</span>
+          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.13.2 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
+            <span>v1.13.2</span>
             <span id="versionNotifDot" class="version-notif-dot" aria-hidden="true"></span>
           </button>
           <span id="offlineBadge" class="offline-pill">
@@ -2217,6 +2223,6 @@
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
   </button>
 
-  <script src="app.js?v=1.13.1"></script>
+  <script src="app.js?v=1.13.2"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-const APP_VERSION = '1.13.1';
+const APP_VERSION = '1.13.2';
 const MASTER_SCHEMA_VERSION = '1.12.2';
 const VERSION_STORAGE_KEY = 'pmr_editor_installed_version';
 const POST_UPDATE_TOAST_KEY = 'pmr_editor_post_update_reload';
@@ -21,9 +21,9 @@ const EXPECTED_OPERATOR_COUNTS = {
   operator3: 45
 };
 const UPDATE_HIGHLIGHTS = [
-  'Perapian pill versi lebih ringkas, label Sync paused, dan posisi pill sync rata kanan di baris atas header',
-  'Tombol modal konfirmasi tersusun vertikal anti-terpotong serta peringatan khusus sebelum push bila ada draft lokal belum ter-export',
-  'Guard anti pull-push loop saat auto-pull, antrean retry offline ringan di localStorage per operator, dan timestamp sinkronisasi terakhir di Kontrol Live Sync'
+  'Penambahan safe area atas & bawah pada modal Info Versi & Riwayat Update di PWA iOS agar tidak mentok status bar maupun menimbulkan blur di area atas',
+  'Konten changelog tetap scrollable menyesuaikan tinggi ruang kartu modal sambil menjaga tombol aksi bawah tetap aman',
+  'Pemeliharaan penuh draft lokal (pmr_editor_draft_v1_*), antrean retry offline, dan seluruh proteksi Live sync'
 ];
 
 const SVG_ICON_PATHS = {

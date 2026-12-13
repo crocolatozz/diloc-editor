@@ -1,5 +1,11 @@
 # Changelog — DILOC Editor
 
+## [v1.13.2] - 2026-12-13 (Patch)
+- **Safe Area Atas & Bawah Modal Changelog di PWA iOS**: Memulai posisi `.modal-overlay` di `top: var(--ios-top-clearance)` lengkap dengan padding aman `env(safe-area-inset-top/right/bottom/left)` serta membatasi tinggi `.modal-card` agar selaras dengan *safe area* halaman utama—mencegah modal **Info Versi & Riwayat Update** mentok ke *status bar*, menghindari efek *blur* menabrak area atas, dan menjaga area *changelog* tetap *scrollable* secara presisi dengan tombol **Tutup** tetap terlihat nyaman di bawah.
+- **Pembaruan Versi & Cache PWA**: Menaikkan versi ke `v1.13.2` di UI, `manifest.json`, `package.json`, `version.json`, `README.md`, `CHANGELOG.md`, dan cache Service Worker `diloc-editor-v1.13.2`, sambil mempertahankan key `localStorage` draft (`pmr_editor_draft_v1_*`), antrean *retry* offline, dan seluruh proteksi fitur `v1.13.1`.
+
+---
+
 ## [v1.13.1] - 2026-12-12 (Patch)
 - **Perapian Header, Pill Versi & Label `Sync paused`**: Menghapus ikon refresh SVG dari pill versi agar lebih ringkas, mengubah label status jeda menjadi **`Sync paused`**, dan menata pill sinkronisasi agar selalu mepet kanan (sejajar baris atas bila muat di layar HP tanpa memicu *overflow-x* maupun menabrak judul/versi) sambil mempertahankan **`Terisi: X / Y`** dan **`Auto-save (DD/MM/YY HH:mm)`**.
 - **Tombol Vertikal Modal & Peringatan Draft Lokal Belum Ter-Export**: Menyusun tombol aksi modal konfirmasi unlock/resume secara vertikal (*stacked full-width*) anti-terpotong dengan tinggi modal aman di layar pendek, serta mendeteksi draft lokal (`pmr_editor_draft_v1_*`) yang belum di-export ke file fisik agar memicu konfirmasi terlebih dahulu sebelum push ke cloud (status tetap *paused* bila dibatalkan).
