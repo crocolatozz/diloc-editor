@@ -897,7 +897,7 @@
     }
 
     .vertical-table thead th.col-val {
-      width: 122px;
+      width: 146px;
       text-align: center;
     }
 
@@ -1021,6 +1021,62 @@
       border-style: solid;
       border-color: #f59e0b;
       background-color: rgba(245, 158, 11, 0.18);
+    }
+
+    /* NUMERIC INPUT + QUICK +/- SIGN TOGGLE */
+    .num-input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      width: 100%;
+      min-width: 0;
+    }
+
+    .num-input-wrap .excel-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 0 6px;
+    }
+
+    .sign-toggle-btn {
+      flex: 0 0 34px;
+      width: 34px;
+      height: 36px;
+      padding: 0;
+      border-radius: 6px;
+      border: 1px solid var(--border-color);
+      background-color: rgba(51, 65, 85, 0.72);
+      color: #cbd5e1;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: manipulation;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s var(--ease-spring);
+    }
+
+    .sign-toggle-btn:active {
+      transform: scale(0.92);
+    }
+
+    .sign-toggle-btn.is-negative {
+      background-color: rgba(16, 185, 129, 0.16);
+      border-color: rgba(16, 185, 129, 0.52);
+      color: #34d399;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .sign-toggle-btn:hover {
+        border-color: var(--accent);
+        color: #f8fafc;
+        background-color: rgba(16, 185, 129, 0.14);
+      }
     }
 
     .col-index {
@@ -1710,6 +1766,18 @@
       color: #e2e8f0;
     }
 
+    .app-toast-action:disabled {
+      opacity: 0.72;
+      cursor: wait;
+      pointer-events: none;
+      transform: none;
+    }
+
+    .app-toast-close:disabled {
+      opacity: 0.45;
+      pointer-events: none;
+    }
+
     @media (hover: hover) and (pointer: fine) {
       .app-toast-action.primary:hover {
         background: var(--accent-hover);
@@ -2157,7 +2225,7 @@
       }
 
       .vertical-table thead th.col-val {
-        width: 118px;
+        width: 142px;
       }
 
       .vertical-table td {
@@ -2171,6 +2239,17 @@
       .excel-input {
         font-size: 16px;
         height: 38px;
+      }
+
+      .num-input-wrap .excel-input {
+        padding: 0 5px;
+      }
+
+      .sign-toggle-btn {
+        flex: 0 0 36px;
+        width: 36px;
+        height: 38px;
+        font-size: 0.78rem;
       }
     }
 
@@ -2222,8 +2301,8 @@
             </svg>
           </span>
           <span>DILOC Editor</span>
-          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.14.0 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
-            <span>v1.14.0</span>
+          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.14.1 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
+            <span>v1.14.1</span>
             <span id="versionNotifDot" class="version-notif-dot" aria-hidden="true"></span>
           </button>
           <span id="offlineBadge" class="offline-pill">
@@ -2418,6 +2497,6 @@
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
   </button>
 
-  <script src="app.js?v=1.14.0"></script>
+  <script src="app.js?v=1.14.1"></script>
 </body>
 </html>

@@ -1,7 +1,9 @@
-const APP_VERSION = '1.14.0';
+const APP_VERSION = '1.14.1';
 const MASTER_SCHEMA_VERSION = '1.12.2';
 const VERSION_STORAGE_KEY = 'pmr_editor_installed_version';
 const POST_UPDATE_TOAST_KEY = 'pmr_editor_post_update_reload';
+const UPDATE_TOAST_REMIND_INTERVAL_MS = 2 * 60 * 60 * 1000;
+const UPDATE_PERIODIC_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 const STORAGE_PREFIX = 'pmr_editor_draft_v1_';
 const FIRESTORE_PROJECT_ID = 'urea1b-project-database';
 const FIRESTORE_MASTER_COLLECTION = 'diloc_master_parameter';
@@ -21,9 +23,9 @@ const EXPECTED_OPERATOR_COUNTS = {
   operator3: 45
 };
 const UPDATE_HIGHLIGHTS = [
-  'Stabilitas visual saat pencarian dengan wadah daftar hasil ber-min-height, overflow-anchor: none, serta tampilan empty state ikon SVG + caption tanpa toast peringatan',
-  'Kontrol tutup cepat notification toast PWA lewat tombol silang (×) di sisi kanan dan gesture swipe up dengan pembersihan timer otomatis',
-  'Pembedaan gaya visual cetak tebal dan kontras label pada daftar info modal Kontrol Live Sync'
+  'Dukungan input angka negatif yang lebih nyaman di ponsel dengan konfigurasi keyboard teks numerik + tombol cepat +/- satu ketukan tanpa mengubah satuan parameter',
+  'Konsistensi parameter dropdown pompa bersatuan A/B (U-GA122A/B, U-GA107A/B, U-GA103A/B) dengan default kosong "-" (tersimpan "") serta pilihan A/B seragam',
+  'Penyempurnaan toast update PWA (status tombol Memperbarui... nonaktif saat proses, reset pengingat berkala & versi lebih baru, cek update anti-cache, serta skip registrasi SW agresif di dev/preview)'
 ];
 
 const SVG_ICON_PATHS = {
@@ -76,12 +78,17 @@ let swRegistration = null;
 let swHadControllerOnBoot = Boolean('serviceWorker' in navigator && navigator.serviceWorker.controller);
 let manualUpdateState = null;
 let bgUpdateToastShown = false;
+let bgUpdateToastShownVersion = '';
+let bgUpdateToastDismissedAt = 0;
+let bgUpdatePeriodicCheckTimer = null;
 let pendingRemoteVersion = null;
 let lastRemoteCheckAt = 0;
+let isApplyingPwaUpdate = false;
 let isReloadScheduled = false;
 let activeToastTimer = null;
 let activeToastRemoveTimer = null;
 let activeToastEl = null;
+let activeToastOnDismiss = null;
 let masterSyncStatus = 'local'; // 'local' | 'synced'
 let isPushingMaster = false;
 let activeModalSyncUpdater = null;
@@ -154,11 +161,12 @@ function setupNativeTouchGuards() {
     }, { passive: false });
   });
 
-  // Prevent accidental double-tap zoom on UI buttons/headers while keeping inputs & scrolling smooth
+  // Prevent accidental double-tap zoom on UI buttons/headers while keeping inputs & rapid +/- taps smooth
   let lastTouchEnd = 0;
   document.addEventListener('touchend', (e) => {
     const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (e.target && typeof e.target.closest === 'function' && e.target.closest('.sign-toggle-btn')) return;
     const now = Date.now();
     if (now - lastTouchEnd <= 280) {
       e.preventDefault();
@@ -214,12 +222,20 @@ function dismissActiveToast(immediate = false, reason = 'default') {
     activeToastRemoveTimer = null;
   }
   const region = document.getElementById('appToastRegion');
+  const onDismiss = activeToastOnDismiss;
+  activeToastOnDismiss = null;
+
   if (!activeToastEl) {
     if (immediate && region) region.innerHTML = '';
     return;
   }
   const el = activeToastEl;
   activeToastEl = null;
+  if (typeof onDismiss === 'function') {
+    try {
+      onDismiss(reason);
+    } catch (_) {}
+  }
   if (immediate) {
     if (el.parentNode) el.parentNode.removeChild(el);
     if (region) region.innerHTML = '';
@@ -244,6 +260,7 @@ function attachToastSwipeDismiss(toast) {
   let suppressClickUntil = 0;
 
   const beginDrag = (clientY) => {
+    if (toast.dataset && toast.dataset.locked === '1') return;
     isDragging = true;
     didSwipe = false;
     startY = clientY;
@@ -346,7 +363,7 @@ function showToast(message, variant = 'success', duration = 3400, options = {}) 
   if (!region || !message) return;
 
   // Smart replace: remove any active toast & clear previous timers immediately
-  dismissActiveToast(true);
+  dismissActiveToast(true, 'replace');
 
   const safeVariant = ['success', 'info', 'warning', 'error'].includes(variant) ? variant : 'success';
   const iconName = safeVariant === 'success'
@@ -372,9 +389,23 @@ function showToast(message, variant = 'success', duration = 3400, options = {}) 
   msgSpan.textContent = message;
   contentWrap.appendChild(msgSpan);
 
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'app-toast-close';
+  closeBtn.setAttribute('aria-label', 'Tutup notifikasi');
+  closeBtn.title = 'Tutup notifikasi';
+  closeBtn.appendChild(createSvgIcon('x', 14));
+  closeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (toast.dataset && toast.dataset.locked === '1') return;
+    triggerHaptic(8);
+    dismissActiveToast(false, 'close-button');
+  });
+
   if (actions.length > 0) {
     const actionsRow = document.createElement('div');
     actionsRow.className = 'app-toast-actions';
+    const actionButtons = [];
     actions.forEach((act) => {
       if (!act || !act.label) return;
       const btn = document.createElement('button');
@@ -386,29 +417,19 @@ function showToast(message, variant = 'success', duration = 3400, options = {}) 
       const lbl = document.createElement('span');
       lbl.textContent = act.label;
       btn.appendChild(lbl);
+      actionButtons.push(btn);
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (btn.disabled) return;
         triggerHaptic(10);
         if (typeof act.onClick === 'function') {
-          act.onClick(e);
+          act.onClick(e, btn, actionButtons, closeBtn, toast);
         }
       });
       actionsRow.appendChild(btn);
     });
     contentWrap.appendChild(actionsRow);
   }
-
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'app-toast-close';
-  closeBtn.setAttribute('aria-label', 'Tutup notifikasi');
-  closeBtn.title = 'Tutup notifikasi';
-  closeBtn.appendChild(createSvgIcon('x', 14));
-  closeBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    triggerHaptic(8);
-    dismissActiveToast(false);
-  });
 
   toast.appendChild(iconBox);
   toast.appendChild(contentWrap);
@@ -417,12 +438,13 @@ function showToast(message, variant = 'success', duration = 3400, options = {}) 
   if (actions.length === 0) {
     toast.addEventListener('click', () => {
       triggerHaptic(8);
-      dismissActiveToast(false);
+      dismissActiveToast(false, 'tap');
     });
   }
 
   region.appendChild(toast);
   activeToastEl = toast;
+  activeToastOnDismiss = (options && typeof options.onDismiss === 'function') ? options.onDismiss : null;
 
   requestAnimationFrame(() => {
     if (activeToastEl === toast) {
@@ -433,7 +455,7 @@ function showToast(message, variant = 'success', duration = 3400, options = {}) 
   if (duration > 0) {
     activeToastTimer = setTimeout(() => {
       if (activeToastEl === toast) {
-        dismissActiveToast(false);
+        dismissActiveToast(false, 'auto-timeout');
       }
     }, duration);
   }
@@ -469,6 +491,7 @@ function fadeOutAndReload() {
 
 window.addEventListener('pageshow', (e) => {
   isReloadScheduled = false;
+  isApplyingPwaUpdate = false;
   document.body.classList.remove('page-leaving');
   const appContainer = document.querySelector('.app-container');
   if (appContainer) {
@@ -516,14 +539,47 @@ function setVersionNotifDot(visible, remoteVer = '') {
   }
 }
 
+function isLocalDevOrPreviewHost(hostname = (typeof location !== 'undefined' ? location.hostname : '')) {
+  const host = String(hostname || '').trim().toLowerCase();
+  if (!host) return false;
+  return host === 'localhost'
+    || host === '127.0.0.1'
+    || host === '[::1]'
+    || host === '::1'
+    || host === '0.0.0.0'
+    || host.endsWith('.local')
+    || host.endsWith('.localtest.me')
+    || /^ais-(?:dev|pre)-[a-z0-9.-]+\.run\.app$/i.test(host);
+}
+
+function shouldShowUpdateToast(remoteVer = null) {
+  if (isApplyingPwaUpdate) return false;
+  const normalizedRemote = remoteVer ? String(remoteVer).replace(/^v/i, '').trim() : '';
+  if (!bgUpdateToastShown) return true;
+  if (normalizedRemote && bgUpdateToastShownVersion && compareSemver(normalizedRemote, bgUpdateToastShownVersion) > 0) {
+    return true;
+  }
+  if (normalizedRemote && !bgUpdateToastShownVersion) {
+    return true;
+  }
+  if (bgUpdateToastDismissedAt > 0 && (Date.now() - bgUpdateToastDismissedAt) >= UPDATE_TOAST_REMIND_INTERVAL_MS) {
+    return true;
+  }
+  return false;
+}
+
 async function fetchRemoteVersionInfo(timeoutMs = 4500) {
   if (!navigator.onLine) return null;
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
   try {
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    const res = await fetch('./version.json', {
+    const res = await fetch(`./version.json?t=${Date.now()}`, {
       cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache'
+      },
       signal: controller ? controller.signal : undefined
     });
     if (timer) clearTimeout(timer);
@@ -536,28 +592,52 @@ async function fetchRemoteVersionInfo(timeoutMs = 4500) {
   }
 }
 
-function showUpdateAvailableToast(remoteVer = null) {
-  if (bgUpdateToastShown) return;
+function showUpdateAvailableToast(remoteVer = null, options = {}) {
+  const targetVer = remoteVer || pendingRemoteVersion || null;
+  if (!options.force && !shouldShowUpdateToast(targetVer)) return;
   bgUpdateToastShown = true;
-  const label = remoteVer
-    ? `Pembaruan v${remoteVer} tersedia dan siap diterapkan.`
+  bgUpdateToastShownVersion = targetVer ? String(targetVer).replace(/^v/i, '').trim() : '';
+  bgUpdateToastDismissedAt = 0;
+  const label = targetVer
+    ? `Pembaruan v${targetVer} tersedia dan siap diterapkan.`
     : 'Pembaruan aplikasi siap diterapkan.';
   showToast(label, 'warning', 0, {
+    onDismiss: () => {
+      if (!isApplyingPwaUpdate) {
+        bgUpdateToastDismissedAt = Date.now();
+      }
+    },
     actions: [
       {
         label: 'Update',
         icon: 'refresh',
         variant: 'primary',
-        onClick: () => {
-          dismissActiveToast(false);
-          applyPendingPwaUpdate();
+        onClick: (_e, btn, allBtns, closeBtn, toastEl) => {
+          if (isApplyingPwaUpdate) return;
+          isApplyingPwaUpdate = true;
+          if (toastEl && toastEl.dataset) toastEl.dataset.locked = '1';
+          if (Array.isArray(allBtns)) {
+            allBtns.forEach((b) => { b.disabled = true; });
+          } else if (btn) {
+            btn.disabled = true;
+          }
+          if (closeBtn) closeBtn.disabled = true;
+          if (btn) {
+            btn.innerHTML = '';
+            btn.appendChild(createSvgIcon('loader', 13, 'svg-spin'));
+            const lbl = document.createElement('span');
+            lbl.textContent = 'Memperbarui...';
+            btn.appendChild(lbl);
+          }
+          applyPendingPwaUpdate({ silentToast: true });
         }
       },
       {
         label: 'Tunda',
         variant: 'secondary',
         onClick: () => {
-          dismissActiveToast(false);
+          if (isApplyingPwaUpdate) return;
+          dismissActiveToast(false, 'snooze');
         }
       }
     ]
@@ -605,8 +685,39 @@ function initPwaForceUpdate() {
     }, 180);
   }
 
-  if (!('serviceWorker' in navigator)) return;
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+
+  const isDevOrPreview = isLocalDevOrPreviewHost();
+  const canUseSw = ('serviceWorker' in navigator) && !isDevOrPreview;
+
+  const startPeriodicUpdateCheck = (checkFn) => {
+    if (bgUpdatePeriodicCheckTimer) {
+      clearInterval(bgUpdatePeriodicCheckTimer);
+      bgUpdatePeriodicCheckTimer = null;
+    }
+    bgUpdatePeriodicCheckTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        checkFn();
+      }
+    }, UPDATE_PERIODIC_CHECK_INTERVAL_MS);
+  };
+
+  if (!canUseSw) {
+    window.addEventListener('load', () => {
+      const triggerRemoteOnlyCheck = () => {
+        if (!navigator.onLine) return;
+        checkBackgroundRemoteUpdate(false);
+      };
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          triggerRemoteOnlyCheck();
+        }
+      });
+      window.addEventListener('online', triggerRemoteOnlyCheck);
+      startPeriodicUpdateCheck(triggerRemoteOnlyCheck);
+    });
+    return;
+  }
 
   window.addEventListener('load', async () => {
     try {
@@ -659,6 +770,7 @@ function initPwaForceUpdate() {
 
         // Never auto-reload without explicit Update confirmation
         bgUpdateToastShown = false;
+        bgUpdateToastDismissedAt = 0;
         notifyBackgroundSwReady();
       });
 
@@ -676,6 +788,7 @@ function initPwaForceUpdate() {
         triggerBackgroundSwCheck();
       });
 
+      startPeriodicUpdateCheck(triggerBackgroundSwCheck);
       triggerBackgroundSwCheck();
     } catch (err) {
       console.warn('SW registration skipped:', err.message);
@@ -683,10 +796,12 @@ function initPwaForceUpdate() {
   });
 }
 
-async function applyPendingPwaUpdate() {
+async function applyPendingPwaUpdate(options = {}) {
+  const silentToast = Boolean(options && options.silentToast);
+  isApplyingPwaUpdate = true;
   setVersionNotifDot(false);
   let reg = swRegistration;
-  if (!reg && 'serviceWorker' in navigator && (location.protocol === 'http:' || location.protocol === 'https:')) {
+  if (!reg && !isLocalDevOrPreviewHost() && 'serviceWorker' in navigator && (location.protocol === 'http:' || location.protocol === 'https:')) {
     try {
       reg = (await navigator.serviceWorker.getRegistration('./')) || (await navigator.serviceWorker.getRegistration());
       if (reg) swRegistration = reg;
@@ -715,7 +830,9 @@ async function applyPendingPwaUpdate() {
   }
 
   const waitForInstalling = (installingWorker) => {
-    showToast('Menyiapkan aset versi terbaru...', 'info', 3000);
+    if (!silentToast) {
+      showToast('Menyiapkan aset versi terbaru...', 'info', 3000);
+    }
     const onStateChange = () => {
       if (installingWorker.state === 'installed') {
         installingWorker.removeEventListener('statechange', onStateChange);
@@ -899,14 +1016,21 @@ function getMasterCacheKey(operatorKey) {
   return `${MASTER_CACHE_PREFIX}${operatorKey}`;
 }
 
+function isPumpABChoiceTag(tag) {
+  return /(?:A\/B|AM\/BM)$/i.test(String(tag || '').trim());
+}
+
 function normalizeMasterParameters(rawList) {
   if (!Array.isArray(rawList) || rawList.length === 0) return null;
   return rawList.map((item, i) => {
     const tag = (item && item.tag !== null && item.tag !== undefined) ? String(item.tag) : '';
     const equipment = (item && item.equipment !== null && item.equipment !== undefined) ? String(item.equipment) : '';
-    const unit = (item && item.unit !== null && item.unit !== undefined) ? String(item.unit) : '';
+    let unit = (item && item.unit !== null && item.unit !== undefined) ? String(item.unit).trim() : '';
     const rawType = String((item && item.type) || 'number').trim().toLowerCase();
     const type = rawType === 'text' ? 'text' : 'number';
+    if (type === 'text' && (unit === '' || unit === '-') && isPumpABChoiceTag(tag)) {
+      unit = 'A/B';
+    }
     return {
       id: `p${i + 1}`,
       index: i + 1,
@@ -2452,20 +2576,43 @@ async function openVersionCheckModal() {
       return;
     }
 
-    const swSupported = 'serviceWorker' in navigator && (location.protocol === 'http:' || location.protocol === 'https:');
-    if (!swSupported) {
+    const isHttpContext = location.protocol === 'http:' || location.protocol === 'https:';
+    if (!isHttpContext) {
       finishWithResult('danger', 'alertOctagon', 'Pembaruan otomatis tidak tersedia saat aplikasi dibuka langsung dari file lokal.');
       showToast('Pembaruan otomatis tidak tersedia di mode file lokal.', 'error');
       return;
     }
 
+    const isDevOrPreview = isLocalDevOrPreviewHost();
+    const swSupported = 'serviceWorker' in navigator;
+
     try {
       const remotePromise = fetchRemoteVersionInfo(5000);
-      let reg = activeReg || swRegistration || (await navigator.serviceWorker.getRegistration('./')) || (await navigator.serviceWorker.getRegistration());
-      if (!reg) {
-        reg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+      let reg = null;
+      if (swSupported) {
+        reg = activeReg || swRegistration || (await navigator.serviceWorker.getRegistration('./')) || (await navigator.serviceWorker.getRegistration());
+        if (!reg && !isDevOrPreview) {
+          reg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+        }
       }
       if (isDisposed || !isChecking) return;
+
+      if (!reg) {
+        const remoteVer = await remotePromise;
+        if (isDisposed || !isChecking) return;
+        if (remoteVer && compareSemver(remoteVer, APP_VERSION) > 0) {
+          pendingRemoteVersion = remoteVer;
+          setVersionNotifDot(true, remoteVer);
+          performCleanReload();
+          return;
+        }
+        pendingRemoteVersion = null;
+        setVersionNotifDot(false);
+        finishWithResult('success', 'checkCircle', `Aplikasi sudah menggunakan versi terbaru (v${APP_VERSION}).`);
+        showToast(`Aplikasi sudah versi terbaru (v${APP_VERSION})`, 'success');
+        return;
+      }
+
       activeReg = reg;
       swRegistration = reg;
 
@@ -2798,14 +2945,18 @@ function updateDraftSavedIndicator(visible, timestampInput = null) {
 
 function normalizeDecimal(val) {
   if (val === null || val === undefined) return '';
-  return val.toString().replace(/,/g, '.');
+  return val.toString().replace(/,/g, '.').replace(/[\u2212\u2013\u2014]/g, '-');
 }
 
 function getChoiceOptions(item) {
+  if (!item) return null;
   const unit = (item.unit || '').trim().toUpperCase();
   if (unit === 'ON/OFF') return ['on', 'off'];
   if (unit === 'A/B' || unit === 'B') return ['a', 'b'];
   if (unit === 'HURUF') return ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
+  if (isTextParameter(item) && (unit === '' || unit === '-') && isPumpABChoiceTag(item.tag)) {
+    return ['a', 'b'];
+  }
   return null;
 }
 
@@ -2871,9 +3022,11 @@ function normalizeCellValue(val, item, strictSanitize = false) {
   }
   const str = normalizeDecimal(val);
   if (strictSanitize) {
-    return sanitizeNumericString(str);
+    const sanitized = sanitizeNumericString(str);
+    return sanitized === '-' ? '' : sanitized;
   }
-  return str.trim();
+  const trimmed = str.trim();
+  return trimmed === '-' ? '' : trimmed;
 }
 
 function persistDraftNow(options = {}) {
@@ -3156,7 +3309,12 @@ function createCellControl(item, idx) {
   const isFreeText = isTextParameter(item);
   const input = document.createElement('input');
   input.type = 'text';
-  input.inputMode = isFreeText ? 'text' : 'decimal';
+  // Keep minus (-) and decimal point/comma accessible on mobile keyboards (iOS decimal pad hides '-')
+  input.inputMode = 'text';
+  input.autocomplete = 'off';
+  input.setAttribute('autocorrect', 'off');
+  input.setAttribute('autocapitalize', 'off');
+  input.spellcheck = false;
   input.enterKeyHint = 'next';
   input.setAttribute('enterkeyhint', 'next');
   input.className = 'excel-input';
@@ -3165,6 +3323,62 @@ function createCellControl(item, idx) {
   input.setAttribute('data-index', idx);
   input.placeholder = '...';
   input.value = currentVal;
+
+  let signBtn = null;
+  const syncSignBtnState = (valStr) => {
+    if (!signBtn) return;
+    const isNeg = typeof valStr === 'string' && valStr.startsWith('-');
+    signBtn.classList.toggle('is-negative', isNeg);
+    signBtn.setAttribute('aria-pressed', isNeg ? 'true' : 'false');
+  };
+
+  if (!isFreeText) {
+    signBtn = document.createElement('button');
+    signBtn.type = 'button';
+    signBtn.className = 'sign-toggle-btn';
+    signBtn.tabIndex = -1;
+    signBtn.textContent = '+/-';
+    signBtn.title = 'Ubah tanda positif/negatif';
+    signBtn.setAttribute('aria-label', `Ubah tanda positif atau negatif untuk ${item.tag || item.equipment || item.id}`);
+    syncSignBtnState(currentVal);
+
+    // Keep mobile keyboard open when tapping +/- while input is focused
+    const keepFocusOnPress = (e) => {
+      e.preventDefault();
+    };
+    signBtn.addEventListener('pointerdown', keepFocusOnPress);
+    signBtn.addEventListener('mousedown', keepFocusOnPress);
+
+    signBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isApplyingCloudPull) return;
+      triggerHaptic(8);
+
+      const sanitized = sanitizeNumericString(input.value);
+      const nextVal = sanitized.startsWith('-') ? sanitized.slice(1) : `-${sanitized}`;
+
+      input.value = nextVal;
+      currentValues[item.id] = nextVal;
+      currentChecked[item.id] = false;
+      syncSignBtnState(nextVal);
+      input.classList.toggle('cell-empty', isEmptyCellValue(nextVal));
+      const tempValid = nextVal === '' || nextVal === '-' || nextVal === '.' || nextVal === '-.' || /^-?(?:\d+\.?\d*|\.\d+)$/.test(nextVal);
+      input.classList.toggle('cell-warning', !tempValid);
+      updateFilledStats();
+      saveDraftToStorage(false, { markUnexported: true });
+      scheduleAdminLiveSync(750);
+
+      try {
+        input.focus({ preventScroll: true });
+      } catch (_) {
+        input.focus();
+      }
+      try {
+        input.setSelectionRange(nextVal.length, nextVal.length);
+      } catch (_) {}
+    });
+  }
 
   if (isEmptyCellValue(currentVal)) {
     input.classList.add('cell-empty');
@@ -3203,6 +3417,7 @@ function createCellControl(item, idx) {
 
     currentValues[item.id] = sanitized;
     currentChecked[item.id] = false;
+    syncSignBtnState(sanitized);
     input.classList.toggle('cell-empty', isEmptyCellValue(sanitized));
     const tempValid = sanitized === '' || sanitized === '-' || sanitized === '.' || sanitized === '-.' || /^-?(?:\d+\.?\d*|\.\d+)$/.test(sanitized);
     input.classList.toggle('cell-warning', !tempValid);
@@ -3232,6 +3447,7 @@ function createCellControl(item, idx) {
       input.value = '';
       updateFilledStats();
     }
+    syncSignBtnState(val);
     input.classList.toggle('cell-empty', isEmptyCellValue(val));
     input.classList.toggle('cell-warning', !isEmptyCellValue(val) && !isValidNumericValue(val));
     flushPendingDraftSave();
@@ -3258,6 +3474,14 @@ function createCellControl(item, idx) {
       }
     }
   });
+
+  if (signBtn) {
+    const wrap = document.createElement('div');
+    wrap.className = 'num-input-wrap';
+    wrap.appendChild(signBtn);
+    wrap.appendChild(input);
+    return wrap;
+  }
 
   return input;
 }
