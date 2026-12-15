@@ -1,4 +1,4 @@
-const CACHE_NAME = 'diloc-editor-v1.14.1';
+const CACHE_NAME = 'diloc-editor-v1.14.2';
 const CORE_ASSETS = [
   './',
   './index.html',

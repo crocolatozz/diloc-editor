@@ -834,8 +834,9 @@
       padding: 8px 10px;
       text-align: center;
       white-space: nowrap;
-      min-width: 138px;
+      min-width: 152px;
       max-width: 220px;
+      overflow: hidden;
     }
 
     .excel-table th.eq-header {
@@ -844,7 +845,13 @@
       font-weight: 700;
       font-size: 0.86rem;
       border-bottom: 2px solid var(--accent);
-      padding: 10px 12px;
+      padding: 9px 10px;
+      white-space: normal;
+      vertical-align: middle;
+    }
+
+    .excel-table th.eq-header[colspan]:not([colspan="1"]) {
+      max-width: none;
     }
 
     .excel-table th.tag-header {
@@ -852,6 +859,23 @@
       color: #e2e8f0;
       font-weight: 600;
       font-size: 0.8rem;
+      white-space: normal;
+      vertical-align: middle;
+      padding: 7px 10px;
+    }
+
+    .excel-clamp-2 {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: normal;
+      word-break: break-word;
+      line-height: 1.28;
+      max-height: calc(1.28em * 2);
+      text-align: center;
     }
 
     .excel-table th.unit-header {
@@ -864,6 +888,7 @@
     .excel-table tr.input-row td {
       background-color: #0f172a;
       padding: 6px 8px;
+      transition: background-color 0.25s ease;
     }
 
     /* VERTICAL TABLE LAYOUT (MOBILE AUTO) */
@@ -1021,6 +1046,24 @@
       border-style: solid;
       border-color: #f59e0b;
       background-color: rgba(245, 158, 11, 0.18);
+    }
+
+    /* REALTIME REMOTE UPDATE HIGHLIGHT (~1s) */
+    .excel-input.cell-realtime-updated {
+      border-style: solid;
+      border-color: #10b981;
+      background-color: rgba(16, 185, 129, 0.24);
+      color: #ecfdf5;
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.36);
+      transition: background-color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .vertical-table tbody tr.row-realtime-updated {
+      background-color: rgba(16, 185, 129, 0.14);
+    }
+
+    .excel-table tr.input-row td.cell-td-realtime-updated {
+      background-color: rgba(16, 185, 129, 0.16);
     }
 
     /* NUMERIC INPUT + QUICK +/- SIGN TOGGLE */
@@ -2301,8 +2344,8 @@
             </svg>
           </span>
           <span>DILOC Editor</span>
-          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.14.1 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
-            <span>v1.14.1</span>
+          <button type="button" id="versionBadgeBtn" class="version-badge" title="Cek versi &amp; pembaruan aplikasi" aria-label="Versi 1.14.2 — Cek pembaruan aplikasi" onclick="openVersionCheckModal()">
+            <span>v1.14.2</span>
             <span id="versionNotifDot" class="version-notif-dot" aria-hidden="true"></span>
           </button>
           <span id="offlineBadge" class="offline-pill">
@@ -2497,6 +2540,6 @@
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
   </button>
 
-  <script src="app.js?v=1.14.1"></script>
+  <script src="app.js?v=1.14.2"></script>
 </body>
 </html>

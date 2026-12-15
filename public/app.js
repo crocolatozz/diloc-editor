@@ -1,7 +1,8 @@
-const APP_VERSION = '1.14.1';
+const APP_VERSION = '1.14.2';
 const MASTER_SCHEMA_VERSION = '1.12.2';
 const VERSION_STORAGE_KEY = 'pmr_editor_installed_version';
 const POST_UPDATE_TOAST_KEY = 'pmr_editor_post_update_reload';
+const DEV_SW_CLEANUP_RELOAD_KEY = 'diloc_dev_sw_cleanup_reloaded_v1';
 const UPDATE_TOAST_REMIND_INTERVAL_MS = 2 * 60 * 60 * 1000;
 const UPDATE_PERIODIC_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 const STORAGE_PREFIX = 'pmr_editor_draft_v1_';
@@ -10,6 +11,8 @@ const FIRESTORE_MASTER_COLLECTION = 'diloc_master_parameter';
 const FIRESTORE_BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/${FIRESTORE_MASTER_COLLECTION}`;
 const FIRESTORE_ADMIN_COLLECTION = 'diloc_admin_mode';
 const FIRESTORE_ADMIN_BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/${FIRESTORE_ADMIN_COLLECTION}`;
+const FIREBASE_APP_CDN = 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
+const FIREBASE_FIRESTORE_CDN = 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
 const ADMIN_MODE_STORAGE_KEY = 'diloc_admin_mode_unlocked_v1';
 const ADMIN_LIVE_SYNC_PAUSED_KEY = 'diloc_admin_live_sync_paused_v1';
 const ADMIN_RETRY_PREFIX = 'diloc_admin_retry_v1_';
@@ -23,9 +26,9 @@ const EXPECTED_OPERATOR_COUNTS = {
   operator3: 45
 };
 const UPDATE_HIGHLIGHTS = [
-  'Dukungan input angka negatif yang lebih nyaman di ponsel dengan konfigurasi keyboard teks numerik + tombol cepat +/- satu ketukan tanpa mengubah satuan parameter',
-  'Konsistensi parameter dropdown pompa bersatuan A/B (U-GA122A/B, U-GA107A/B, U-GA103A/B) dengan default kosong "-" (tersimpan "") serta pilihan A/B seragam',
-  'Penyempurnaan toast update PWA (status tombol Memperbarui... nonaktif saat proses, reset pengingat berkala & versi lebih baru, cek update anti-cache, serta skip registrasi SW agresif di dev/preview)'
+  'Keyboard angka bawaan ponsel (inputMode="decimal") dipulihkan bersama tombol cepat +/- anti-blur & anti-double-save serta proteksi angka kosong/0',
+  'Judul parameter pada tampilan horizontal desktop (Operator 1–3) kini wrap rapi maksimal 2 baris dengan tooltip judul lengkap agar tidak menimpa kolom sebelah',
+  'Live Sync realtime (onSnapshot) antarperangkat dengan echo/focus guard + highlight sel ~1 detik, auto-save pindah sel & visibility flush, serta auto-unregister SW dev/preview'
 ];
 
 const SVG_ICON_PATHS = {
@@ -101,8 +104,20 @@ let adminLogoTapCount = 0;
 let adminLogoTapResetTimer = null;
 let adminLastLogoTouchMs = 0;
 let currentDraftUnexported = false;
+let hasDirtyDraft = false;
+let hasDirtyAdminSync = false;
 let isApplyingCloudPull = false;
 let isProcessingAdminRetries = false;
+let adminRealtimeUnsub = null;
+let adminRealtimeOperatorKey = '';
+let adminRealtimeGen = 0;
+let adminRealtimePollTimer = null;
+let firestoreRealtimeInitPromise = null;
+let adminInFlightPushCount = 0;
+let adminLastLocalPushExportedAt = '';
+let adminLastLocalPushDigest = '';
+let adminLastLocalPushAt = 0;
+const realtimeHighlightTimers = new Map();
 
 const OPERATOR_LABELS = {
   operator1: 'Operator 1 (167 Parameter)',
@@ -131,6 +146,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (adminModeUnlocked && !adminLiveSyncPaused && navigator.onLine) {
     await processAdminRetryQueues();
   }
+  ensureAdminRealtimeSync();
   autoPullMasterFromFirestore();
 });
 
@@ -142,6 +158,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     flushPendingDraftSave();
     flushPendingAdminLiveSync();
+  } else if (document.visibilityState === 'visible') {
+    ensureAdminRealtimeSync();
   }
 });
 
@@ -180,17 +198,19 @@ window.addEventListener('online', async () => {
   autoPullMasterFromFirestore();
   if (adminModeUnlocked && !adminLiveSyncPaused) {
     const flushedCount = await processAdminRetryQueues();
-    if (flushedCount === 0 && adminLiveSyncState === 'error') {
-      syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+    if (flushedCount === 0 && (adminLiveSyncState === 'error' || hasDirtyAdminSync)) {
+      await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
     } else {
       refreshLiveSyncPillUI();
     }
+    ensureAdminRealtimeSync();
   } else {
     refreshLiveSyncPillUI();
   }
 });
 window.addEventListener('offline', () => {
   updateOnlineStatusUI();
+  stopAdminRealtimeListener();
   refreshLiveSyncPillUI();
 });
 
@@ -549,7 +569,58 @@ function isLocalDevOrPreviewHost(hostname = (typeof location !== 'undefined' ? l
     || host === '0.0.0.0'
     || host.endsWith('.local')
     || host.endsWith('.localtest.me')
-    || /^ais-(?:dev|pre)-[a-z0-9.-]+\.run\.app$/i.test(host);
+    || host.endsWith('.run.app');
+}
+
+async function cleanupDevPreviewServiceWorkersAndCaches() {
+  if (!isLocalDevOrPreviewHost()) return false;
+  let unregisteredAny = false;
+  let hadController = false;
+
+  if ('serviceWorker' in navigator) {
+    hadController = Boolean(navigator.serviceWorker.controller);
+    if (typeof navigator.serviceWorker.getRegistrations === 'function') {
+      try {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        if (Array.isArray(regs) && regs.length > 0) {
+          const results = await Promise.all(
+            regs.map((reg) => (reg && typeof reg.unregister === 'function' ? reg.unregister().catch(() => false) : false))
+          );
+          unregisteredAny = results.some(Boolean);
+        }
+      } catch (_) {}
+    } else if (typeof navigator.serviceWorker.getRegistration === 'function') {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg && typeof reg.unregister === 'function') {
+          unregisteredAny = await reg.unregister().catch(() => false);
+        }
+      } catch (_) {}
+    }
+  }
+
+  if (typeof caches !== 'undefined' && caches && typeof caches.keys === 'function') {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)));
+    } catch (_) {}
+  }
+
+  if (unregisteredAny && hadController) {
+    let alreadyReloaded = false;
+    try {
+      alreadyReloaded = sessionStorage.getItem(DEV_SW_CLEANUP_RELOAD_KEY) === '1';
+      if (!alreadyReloaded) {
+        sessionStorage.setItem(DEV_SW_CLEANUP_RELOAD_KEY, '1');
+      }
+    } catch (_) {}
+    if (!alreadyReloaded && typeof location !== 'undefined' && typeof location.reload === 'function') {
+      location.reload();
+      return true;
+    }
+  }
+
+  return unregisteredAny;
 }
 
 function shouldShowUpdateToast(remoteVer = null) {
@@ -703,6 +774,9 @@ function initPwaForceUpdate() {
   };
 
   if (!canUseSw) {
+    if (isDevOrPreview) {
+      cleanupDevPreviewServiceWorkersAndCaches();
+    }
     window.addEventListener('load', () => {
       const triggerRemoteOnlyCheck = () => {
         if (!navigator.onLine) return;
@@ -1582,9 +1656,13 @@ function setAdminLiveSyncPaused(paused) {
   } catch (_) {}
   if (adminLiveSyncPaused) {
     cancelPendingAdminLiveSync();
+    stopAdminRealtimeListener();
     adminLiveSyncState = 'paused';
-  } else if (adminLiveSyncState === 'paused') {
-    adminLiveSyncState = 'idle';
+  } else {
+    if (adminLiveSyncState === 'paused') {
+      adminLiveSyncState = 'idle';
+    }
+    ensureAdminRealtimeSync();
   }
   refreshLiveSyncPillUI();
 }
@@ -1635,6 +1713,7 @@ function refreshLiveSyncPillUI() {
 
 function cancelPendingAdminLiveSync() {
   adminSyncGeneration++;
+  hasDirtyAdminSync = false;
   if (adminLiveSyncTimer) {
     clearTimeout(adminLiveSyncTimer);
     adminLiveSyncTimer = null;
@@ -1647,18 +1726,22 @@ function flushPendingAdminLiveSync() {
     cancelPendingAdminLiveSync();
     return;
   }
-  if (adminLiveSyncTimer) {
-    clearTimeout(adminLiveSyncTimer);
-    adminLiveSyncTimer = null;
+  if (adminLiveSyncTimer || hasDirtyAdminSync) {
+    if (adminLiveSyncTimer) {
+      clearTimeout(adminLiveSyncTimer);
+      adminLiveSyncTimer = null;
+    }
+    hasDirtyAdminSync = false;
     syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
   }
 }
 
-function scheduleAdminLiveSync(delayMs = 750) {
+function scheduleAdminLiveSync(delayMs = 450) {
   if (isApplyingCloudPull) return;
   if (!adminModeUnlocked || adminLiveSyncPaused) return;
   if (!Array.isArray(currentParameters) || currentParameters.length === 0) return;
 
+  hasDirtyAdminSync = true;
   if (adminLiveSyncTimer) {
     clearTimeout(adminLiveSyncTimer);
   }
@@ -1672,6 +1755,7 @@ function scheduleAdminLiveSync(delayMs = 750) {
     adminLiveSyncTimer = null;
     if (isApplyingCloudPull || !adminModeUnlocked || adminLiveSyncPaused) return;
     if (scheduledGen !== adminSyncGeneration || currentOperatorKey !== targetOpKey) return;
+    hasDirtyAdminSync = false;
     syncAdminLiveStateToCloud(targetOpKey, targetParams, targetValues, targetChecked, scheduledGen);
   }, delayMs);
 }
@@ -1757,6 +1841,49 @@ async function sendAdminFirestorePatch(docId, payload, timeoutMs = 8000) {
   }
 }
 
+function computeAdminCellsDigest(params, valuesMap, checkedMap) {
+  if (!Array.isArray(params) || params.length === 0) return '';
+  return params.map((p, idx) => {
+    const rawVal = valuesMap[p.id];
+    const valStr = isEmptyCellValue(rawVal) ? '' : String(rawVal).trim();
+    const chk = valStr === '' ? 0 : (checkedMap[p.id] ? 1 : 0);
+    return `${idx}:${valStr}:${chk}`;
+  }).join('|');
+}
+
+function computeNormalizedAdminCellsDigest(params, cellsList) {
+  if (!Array.isArray(params) || params.length === 0) return '';
+  const byIdx = new Map();
+  (Array.isArray(cellsList) ? cellsList : []).forEach((cell) => {
+    if (cell && Number.isInteger(cell.index)) {
+      byIdx.set(cell.index, cell);
+    }
+  });
+  return params.map((p, idx) => {
+    const cell = byIdx.get(idx);
+    const cleanVal = cell ? normalizeCellValue(cell.value, p, false) : '';
+    const valStr = isEmptyCellValue(cleanVal) ? '' : cleanVal;
+    const chk = valStr === '' ? 0 : (cell && cell.checked ? 1 : 0);
+    return `${idx}:${valStr}:${chk}`;
+  }).join('|');
+}
+
+function parseAdminSnapshotCells(rawCells) {
+  if (Array.isArray(rawCells)) {
+    const parsed = [];
+    rawCells.forEach((entry, idx) => {
+      if (!entry || typeof entry !== 'object') return;
+      const rawIdx = entry.index !== undefined ? Number(entry.index) : idx;
+      const cellIdx = Number.isInteger(rawIdx) ? rawIdx : idx;
+      const rawVal = (entry.value !== null && entry.value !== undefined) ? String(entry.value) : '';
+      const checked = Boolean(entry.checked);
+      parsed.push({ index: cellIdx, value: rawVal, checked });
+    });
+    return parsed;
+  }
+  return parseFirestoreAdminDoc({ fields: { cells: rawCells } }) || [];
+}
+
 async function syncAdminLiveStateToCloud(
   operatorKey = currentOperatorKey,
   params = currentParameters,
@@ -1771,8 +1898,15 @@ async function syncAdminLiveStateToCloud(
   const expectedCount = EXPECTED_OPERATOR_COUNTS[operatorKey];
   if (expectedCount && params.length !== expectedCount) return false;
 
+  hasDirtyAdminSync = false;
   const docId = getAdminDocId(operatorKey);
   const payload = buildFirestoreAdminPayload(operatorKey, params, valuesMap, checkedMap);
+  const exportedAtTag = payload.fields && payload.fields.exportedAt ? payload.fields.exportedAt.stringValue : '';
+  const pushDigest = computeAdminCellsDigest(params, valuesMap, checkedMap);
+
+  adminLastLocalPushExportedAt = exportedAtTag;
+  adminLastLocalPushDigest = pushDigest;
+  adminLastLocalPushAt = Date.now();
 
   if (!navigator.onLine) {
     saveAdminRetryQueue(operatorKey, payload);
@@ -1796,6 +1930,7 @@ async function syncAdminLiveStateToCloud(
     refreshLiveSyncPillUI();
   }
 
+  adminInFlightPushCount++;
   try {
     const res = await sendAdminFirestorePatch(docId, payload, 8000);
     if (!res || !res.ok) {
@@ -1807,6 +1942,7 @@ async function syncAdminLiveStateToCloud(
     }
     removeAdminRetryQueue(operatorKey);
     saveAdminLastSyncMeta(operatorKey, new Date());
+    adminLastLocalPushAt = Date.now();
     if (expectedGen === adminSyncGeneration && !adminLiveSyncPaused) {
       adminLiveSyncState = 'synced';
       refreshLiveSyncPillUI();
@@ -1821,6 +1957,8 @@ async function syncAdminLiveStateToCloud(
       refreshLiveSyncPillUI();
     }
     return false;
+  } finally {
+    adminInFlightPushCount = Math.max(0, adminInFlightPushCount - 1);
   }
 }
 
@@ -1958,6 +2096,310 @@ async function autoPullAdminDocIfEmpty(targetOpKey = currentOperatorKey, { initI
     if (timer) clearTimeout(timer);
     return false;
   }
+}
+
+function highlightRealtimeUpdatedCell(itemId, idx) {
+  if (!itemId) return;
+  const inputEl = document.getElementById(`input_${itemId}`);
+  const vRow = document.getElementById(`vrow_${idx}`);
+  const hTd = document.getElementById(`cell_col_${idx}`);
+
+  if (inputEl) inputEl.classList.add('cell-realtime-updated');
+  if (vRow) vRow.classList.add('row-realtime-updated');
+  if (hTd) hTd.classList.add('cell-td-realtime-updated');
+
+  const prevTimer = realtimeHighlightTimers.get(itemId);
+  if (prevTimer) {
+    clearTimeout(prevTimer);
+  }
+  const timerId = setTimeout(() => {
+    realtimeHighlightTimers.delete(itemId);
+    const currInput = document.getElementById(`input_${itemId}`);
+    const currRow = document.getElementById(`vrow_${idx}`);
+    const currTd = document.getElementById(`cell_col_${idx}`);
+    if (currInput) currInput.classList.remove('cell-realtime-updated');
+    if (currRow) currRow.classList.remove('row-realtime-updated');
+    if (currTd) currTd.classList.remove('cell-td-realtime-updated');
+  }, 1100);
+  realtimeHighlightTimers.set(itemId, timerId);
+}
+
+function updateCellControlDomValue(item, nextVal) {
+  const el = document.getElementById(`input_${item.id}`);
+  if (!el) return;
+
+  const choiceOpts = getChoiceOptions(item);
+  const safeVal = choiceOpts
+    ? (isEmptyCellValue(nextVal) ? '' : normalizeCellValue(nextVal, item, false))
+    : (isEmptyCellValue(nextVal) ? '' : String(nextVal));
+
+  el.value = safeVal;
+  el.classList.toggle('cell-empty', isEmptyCellValue(safeVal));
+
+  if (choiceOpts) {
+    el.classList.toggle('cell-warning', !isEmptyCellValue(safeVal) && !choiceOpts.includes(safeVal));
+  } else if (!isTextParameter(item)) {
+    el.classList.toggle('cell-warning', !isEmptyCellValue(safeVal) && !isValidNumericValue(safeVal));
+    const wrap = el.parentNode;
+    if (wrap && typeof wrap.querySelectorAll === 'function') {
+      const signBtn = Array.from(wrap.children || []).find((ch) => ch.classList && ch.classList.contains('sign-toggle-btn'));
+      if (signBtn) {
+        const isNeg = safeVal.startsWith('-');
+        signBtn.classList.toggle('is-negative', isNeg);
+        signBtn.setAttribute('aria-pressed', isNeg ? 'true' : 'false');
+      }
+    }
+  } else {
+    el.classList.remove('cell-warning');
+  }
+}
+
+function applyRemoteAdminSnapshot(targetOpKey, rawCells, meta = {}) {
+  if (!adminModeUnlocked || adminLiveSyncPaused) return false;
+  if (targetOpKey !== currentOperatorKey) return false;
+  if (Boolean(currentBadgeText) || hasPendingAdminRetry(targetOpKey)) return false;
+  if (!Array.isArray(currentParameters) || currentParameters.length === 0) return false;
+
+  // Echo Guard 1: ignore local SDK pending writes metadata
+  if (meta.hasPendingWrites) return false;
+
+  // Echo Guard 2: ignore exact own push timestamp
+  if (meta.exportedAt && adminLastLocalPushExportedAt && meta.exportedAt === adminLastLocalPushExportedAt) {
+    return false;
+  }
+
+  const parsedCells = parseAdminSnapshotCells(rawCells);
+  if (!parsedCells || parsedCells.length === 0) return false;
+
+  const remoteDigest = computeNormalizedAdminCellsDigest(currentParameters, parsedCells);
+
+  // Echo Guard 3: ignore push echo arriving while local push is in-flight or just completed
+  if (adminInFlightPushCount > 0) return false;
+  if (adminLastLocalPushAt > 0 && (Date.now() - adminLastLocalPushAt) < 3500 && remoteDigest === adminLastLocalPushDigest) {
+    return false;
+  }
+
+  // Do not overwrite unsent local draft on initial attach when local already has edits
+  const wasTableEmpty = getFilledCellCount() === 0;
+  if (meta.isInitialSnapshot && !wasTableEmpty && currentDraftUnexported) {
+    return false;
+  }
+
+  const currentDigest = computeAdminCellsDigest(currentParameters, currentValues, currentChecked);
+  if (remoteDigest === currentDigest) {
+    if (!adminLiveSyncPaused) {
+      adminLiveSyncState = 'synced';
+      refreshLiveSyncPillUI();
+    }
+    return false;
+  }
+
+  const byIdx = new Map();
+  parsedCells.forEach((cell) => {
+    if (cell && Number.isInteger(cell.index) && cell.index >= 0 && cell.index < currentParameters.length) {
+      byIdx.set(cell.index, cell);
+    }
+  });
+
+  const activeEl = (typeof document !== 'undefined' && document.activeElement) ? document.activeElement : null;
+  const changedEntries = [];
+  let hasAnyChange = false;
+
+  isApplyingCloudPull = true;
+  try {
+    currentParameters.forEach((paramObj, idx) => {
+      // Focus Guard: never overwrite the cell currently focused/typed by user
+      if (activeEl && activeEl.id === `input_${paramObj.id}`) {
+        return;
+      }
+
+      const cell = byIdx.get(idx);
+      const cleanVal = cell ? normalizeCellValue(cell.value, paramObj, false) : '';
+      const isEmpty = isEmptyCellValue(cleanVal);
+      const nextVal = isEmpty ? '' : cleanVal;
+      const nextChecked = isEmpty ? false : Boolean(cell && cell.checked);
+
+      const prevVal = currentValues[paramObj.id] !== undefined ? String(currentValues[paramObj.id]) : '';
+      const prevChecked = Boolean(currentChecked[paramObj.id]);
+
+      if (prevVal !== nextVal || prevChecked !== nextChecked) {
+        currentValues[paramObj.id] = nextVal;
+        currentChecked[paramObj.id] = nextChecked;
+        updateCellControlDomValue(paramObj, nextVal);
+        changedEntries.push({ id: paramObj.id, idx });
+        hasAnyChange = true;
+      }
+    });
+
+    if (!hasAnyChange) return false;
+
+    currentDraftUnexported = false;
+    hasDirtyDraft = false;
+    hasDirtyAdminSync = false;
+    updateFilledStats();
+    persistDraftNow({ markUnexported: false });
+  } finally {
+    isApplyingCloudPull = false;
+  }
+
+  saveAdminLastSyncMeta(targetOpKey, meta.updatedAt || new Date());
+  if (!adminLiveSyncPaused) {
+    adminLiveSyncState = 'synced';
+    refreshLiveSyncPillUI();
+  }
+
+  if (wasTableEmpty && meta.isInitialSnapshot) {
+    const opName = OPERATOR_SHORT_NAMES[targetOpKey] || targetOpKey;
+    showToast(`Data ${opName} ditarik dari cloud (${changedEntries.length} sel)`, 'success', 3400);
+  } else {
+    changedEntries.forEach(({ id, idx }) => highlightRealtimeUpdatedCell(id, idx));
+  }
+
+  return true;
+}
+
+function stopAdminRealtimeListener() {
+  adminRealtimeGen++;
+  if (typeof adminRealtimeUnsub === 'function') {
+    try {
+      adminRealtimeUnsub();
+    } catch (_) {}
+  }
+  adminRealtimeUnsub = null;
+  adminRealtimeOperatorKey = '';
+  if (adminRealtimePollTimer) {
+    clearInterval(adminRealtimePollTimer);
+    adminRealtimePollTimer = null;
+  }
+}
+
+async function ensureFirestoreRealtimeReady() {
+  if (!firestoreRealtimeInitPromise) {
+    firestoreRealtimeInitPromise = (async () => {
+      const [appMod, fsMod] = await Promise.all([
+        import(FIREBASE_APP_CDN),
+        import(FIREBASE_FIRESTORE_CDN)
+      ]);
+      const apps = typeof appMod.getApps === 'function' ? appMod.getApps() : [];
+      const fbApp = apps.length > 0
+        ? apps[0]
+        : appMod.initializeApp({ projectId: FIRESTORE_PROJECT_ID });
+      const db = fsMod.getFirestore(fbApp);
+      return { db, doc: fsMod.doc, onSnapshot: fsMod.onSnapshot };
+    })().catch((err) => {
+      firestoreRealtimeInitPromise = null;
+      throw err;
+    });
+  }
+  return firestoreRealtimeInitPromise;
+}
+
+function startAdminRealtimeFallbackPoll(targetOpKey, expectedListenerGen) {
+  if (adminRealtimePollTimer) {
+    clearInterval(adminRealtimePollTimer);
+  }
+  adminRealtimePollTimer = setInterval(async () => {
+    if (expectedListenerGen !== adminRealtimeGen || currentOperatorKey !== targetOpKey) {
+      clearInterval(adminRealtimePollTimer);
+      adminRealtimePollTimer = null;
+      return;
+    }
+    if (!adminModeUnlocked || adminLiveSyncPaused || !navigator.onLine) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (Boolean(currentBadgeText) || hasPendingAdminRetry(targetOpKey)) return;
+
+    try {
+      const docId = getAdminDocId(targetOpKey);
+      const res = await fetch(`${FIRESTORE_ADMIN_BASE_URL}/${docId}`, { cache: 'no-store' });
+      if (!res || !res.ok) return;
+      const docJson = await res.json();
+      if (expectedListenerGen !== adminRealtimeGen || currentOperatorKey !== targetOpKey) return;
+      const fields = docJson && docJson.fields;
+      if (!fields || !fields.cells) return;
+      const exportedAt = fields.exportedAt && fields.exportedAt.stringValue ? fields.exportedAt.stringValue : '';
+      const updatedAt = fields.updatedAt && fields.updatedAt.stringValue ? fields.updatedAt.stringValue : '';
+      applyRemoteAdminSnapshot(targetOpKey, fields.cells, {
+        hasPendingWrites: false,
+        exportedAt,
+        updatedAt,
+        isInitialSnapshot: false
+      });
+    } catch (_) {}
+  }, 8000);
+}
+
+async function startAdminRealtimeListener(targetOpKey = currentOperatorKey) {
+  if (!adminModeUnlocked || adminLiveSyncPaused) {
+    stopAdminRealtimeListener();
+    return false;
+  }
+  if (!navigator.onLine || (location.protocol !== 'http:' && location.protocol !== 'https:')) {
+    return false;
+  }
+  if (!targetOpKey || targetOpKey !== currentOperatorKey) return false;
+  if (Boolean(currentBadgeText) || hasPendingAdminRetry(targetOpKey)) return false;
+  if (adminRealtimeOperatorKey === targetOpKey && (adminRealtimeUnsub || adminRealtimePollTimer)) {
+    return true;
+  }
+
+  stopAdminRealtimeListener();
+  const myGen = adminRealtimeGen;
+  adminRealtimeOperatorKey = targetOpKey;
+
+  try {
+    const { db, doc, onSnapshot } = await ensureFirestoreRealtimeReady();
+    if (myGen !== adminRealtimeGen || currentOperatorKey !== targetOpKey || adminLiveSyncPaused) {
+      return false;
+    }
+    const docId = getAdminDocId(targetOpKey);
+    const docRef = doc(db, FIRESTORE_ADMIN_COLLECTION, docId);
+    let initialHandled = false;
+
+    adminRealtimeUnsub = onSnapshot(
+      docRef,
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (myGen !== adminRealtimeGen || currentOperatorKey !== targetOpKey) return;
+        const isFirst = !initialHandled;
+        initialHandled = true;
+        if (!snap || typeof snap.exists !== 'function' || !snap.exists()) return;
+        const data = snap.data();
+        if (!data || !Array.isArray(data.cells)) return;
+        const hasPendingWrites = Boolean(snap.metadata && snap.metadata.hasPendingWrites);
+        applyRemoteAdminSnapshot(targetOpKey, data.cells, {
+          hasPendingWrites,
+          exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt : '',
+          updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+          isInitialSnapshot: isFirst
+        });
+      },
+      () => {
+        if (myGen !== adminRealtimeGen || currentOperatorKey !== targetOpKey) return;
+        if (typeof adminRealtimeUnsub === 'function') {
+          try { adminRealtimeUnsub(); } catch (_) {}
+        }
+        adminRealtimeUnsub = null;
+        startAdminRealtimeFallbackPoll(targetOpKey, myGen);
+      }
+    );
+    return true;
+  } catch (_) {
+    if (myGen === adminRealtimeGen && currentOperatorKey === targetOpKey && !adminLiveSyncPaused) {
+      startAdminRealtimeFallbackPoll(targetOpKey, myGen);
+    }
+    return false;
+  }
+}
+
+function ensureAdminRealtimeSync() {
+  if (!adminModeUnlocked || adminLiveSyncPaused) {
+    stopAdminRealtimeListener();
+    return;
+  }
+  if (!navigator.onLine || (location.protocol !== 'http:' && location.protocol !== 'https:')) return;
+  if (Boolean(currentBadgeText) || hasPendingAdminRetry(currentOperatorKey)) return;
+  if (!Array.isArray(currentParameters) || currentParameters.length === 0) return;
+  startAdminRealtimeListener(currentOperatorKey);
 }
 
 function setupSecretAdminLogoTrigger() {
@@ -2169,6 +2611,7 @@ async function handleSecretAdminUnlockFlow() {
       showToast(`Admin Mode aktif (${opName}). Live sync siap.`, 'success', 3600);
     }
   }
+  ensureAdminRealtimeSync();
 }
 
 async function openLiveSyncControlModal() {
@@ -3031,6 +3474,7 @@ function normalizeCellValue(val, item, strictSanitize = false) {
 
 function persistDraftNow(options = {}) {
   try {
+    hasDirtyDraft = false;
     if (options.markUnexported !== undefined) {
       currentDraftUnexported = Boolean(options.markUnexported);
     }
@@ -3065,9 +3509,8 @@ function cancelPendingDraftSave() {
 }
 
 function flushPendingDraftSave() {
-  if (draftSaveTimer) {
-    clearTimeout(draftSaveTimer);
-    draftSaveTimer = null;
+  if (draftSaveTimer || hasDirtyDraft) {
+    cancelPendingDraftSave();
     persistDraftNow();
   }
 }
@@ -3081,6 +3524,7 @@ function saveDraftToStorage(immediate = true, options = { markUnexported: true }
     persistDraftNow(options);
     return;
   }
+  hasDirtyDraft = true;
   cancelPendingDraftSave();
   draftSaveTimer = setTimeout(() => {
     draftSaveTimer = null;
@@ -3145,8 +3589,10 @@ function updateLayoutContainerVisibility() {
 async function loadParameter(operatorKey, options = {}) {
   if (!operatorKey) return;
 
-  cancelPendingAdminLiveSync();
   flushPendingDraftSave();
+  flushPendingAdminLiveSync();
+  cancelPendingAdminLiveSync();
+  stopAdminRealtimeListener();
   const reqId = ++loadRequestId;
   currentOperatorKey = operatorKey;
   if (adminModeUnlocked && !adminLiveSyncPaused) {
@@ -3201,6 +3647,8 @@ async function loadParameter(operatorKey, options = {}) {
   currentChecked = {};
   importedTimingProfile = null;
   currentDraftUnexported = false;
+  hasDirtyDraft = false;
+  hasDirtyAdminSync = false;
 
   const draft = loadDraftFromStorage(operatorKey);
   if (draft) {
@@ -3239,6 +3687,9 @@ async function loadParameter(operatorKey, options = {}) {
 
   if (!options.skipAdminAutoPull && adminModeUnlocked && !adminLiveSyncPaused && !currentBadgeText && getFilledCellCount() === 0 && !hasPendingAdminRetry(operatorKey) && currentParameters.length > 0) {
     await autoPullAdminDocIfEmpty(operatorKey);
+  }
+  if (!options.skipAdminAutoPull) {
+    ensureAdminRealtimeSync();
   }
 }
 
@@ -3288,8 +3739,10 @@ function createCellControl(item, idx) {
       select.classList.toggle('cell-empty', isEmptyCellValue(val));
       select.classList.toggle('cell-warning', !isEmptyCellValue(val) && !choiceOpts.includes(val));
       updateFilledStats();
+      hasDirtyDraft = true;
+      hasDirtyAdminSync = true;
       saveDraftToStorage(true, { markUnexported: true });
-      scheduleAdminLiveSync(450);
+      scheduleAdminLiveSync(350);
     });
 
     select.addEventListener('keydown', (e) => {
@@ -3309,8 +3762,10 @@ function createCellControl(item, idx) {
   const isFreeText = isTextParameter(item);
   const input = document.createElement('input');
   input.type = 'text';
-  // Keep minus (-) and decimal point/comma accessible on mobile keyboards (iOS decimal pad hides '-')
-  input.inputMode = 'text';
+  // Restore mobile native numeric/decimal keyboard for number parameters
+  const targetInputMode = isFreeText ? 'text' : 'decimal';
+  input.inputMode = targetInputMode;
+  input.setAttribute('inputmode', targetInputMode);
   input.autocomplete = 'off';
   input.setAttribute('autocorrect', 'off');
   input.setAttribute('autocapitalize', 'off');
@@ -3342,7 +3797,7 @@ function createCellControl(item, idx) {
     signBtn.setAttribute('aria-label', `Ubah tanda positif atau negatif untuk ${item.tag || item.equipment || item.id}`);
     syncSignBtnState(currentVal);
 
-    // Keep mobile keyboard open when tapping +/- while input is focused
+    // Keep mobile keyboard open & prevent premature blur when tapping +/-
     const keepFocusOnPress = (e) => {
       e.preventDefault();
     };
@@ -3356,18 +3811,57 @@ function createCellControl(item, idx) {
       triggerHaptic(8);
 
       const sanitized = sanitizeNumericString(input.value);
-      const nextVal = sanitized.startsWith('-') ? sanitized.slice(1) : `-${sanitized}`;
 
+      // Never convert empty value or 0 into lone "-" or "-0"
+      if (sanitized === '' || sanitized === '-') {
+        if (input.value !== '' || (currentValues[item.id] || '') !== '') {
+          input.value = '';
+          currentValues[item.id] = '';
+          currentChecked[item.id] = false;
+          syncSignBtnState('');
+          input.classList.add('cell-empty');
+          input.classList.remove('cell-warning');
+          updateFilledStats();
+        }
+        try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
+        return;
+      }
+
+      if (/^-?0(?:\.0*)?$/.test(sanitized)) {
+        const cleanZero = sanitized.startsWith('-') ? sanitized.slice(1) : sanitized;
+        if (input.value !== cleanZero || (currentValues[item.id] || '') !== cleanZero) {
+          input.value = cleanZero;
+          currentValues[item.id] = cleanZero;
+          currentChecked[item.id] = false;
+          syncSignBtnState(cleanZero);
+          input.classList.toggle('cell-empty', isEmptyCellValue(cleanZero));
+          input.classList.toggle('cell-warning', !isEmptyCellValue(cleanZero) && !isValidNumericValue(cleanZero));
+          updateFilledStats();
+          hasDirtyDraft = true;
+          hasDirtyAdminSync = true;
+          saveDraftToStorage(true, { markUnexported: true });
+          scheduleAdminLiveSync(450);
+        }
+        try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
+        try { input.setSelectionRange(cleanZero.length, cleanZero.length); } catch (_) {}
+        return;
+      }
+
+      const nextVal = sanitized.startsWith('-') ? sanitized.slice(1) : `-${sanitized}`;
       input.value = nextVal;
       currentValues[item.id] = nextVal;
       currentChecked[item.id] = false;
       syncSignBtnState(nextVal);
       input.classList.toggle('cell-empty', isEmptyCellValue(nextVal));
-      const tempValid = nextVal === '' || nextVal === '-' || nextVal === '.' || nextVal === '-.' || /^-?(?:\d+\.?\d*|\.\d+)$/.test(nextVal);
+      const tempValid = nextVal === '' || nextVal === '.' || nextVal === '-.' || /^-?(?:\d+\.?\d*|\.\d+)$/.test(nextVal);
       input.classList.toggle('cell-warning', !tempValid);
       updateFilledStats();
-      saveDraftToStorage(false, { markUnexported: true });
-      scheduleAdminLiveSync(750);
+
+      // Auto-save cleanly once on +/- press (clears hasDirtyDraft so subsequent blur won't double-save)
+      hasDirtyDraft = true;
+      hasDirtyAdminSync = true;
+      saveDraftToStorage(true, { markUnexported: true });
+      scheduleAdminLiveSync(450);
 
       try {
         input.focus({ preventScroll: true });
@@ -3393,11 +3887,12 @@ function createCellControl(item, idx) {
       const storedVal = raw.trim() === '-' ? '' : raw;
       currentValues[item.id] = storedVal;
       currentChecked[item.id] = false;
+      hasDirtyDraft = true;
+      hasDirtyAdminSync = true;
+      currentDraftUnexported = true;
       input.classList.toggle('cell-empty', isEmptyCellValue(raw));
       input.classList.remove('cell-warning');
       updateFilledStats();
-      saveDraftToStorage(false, { markUnexported: true });
-      scheduleAdminLiveSync(750);
       return;
     }
 
@@ -3415,15 +3910,17 @@ function createCellControl(item, idx) {
       }
     }
 
-    currentValues[item.id] = sanitized;
+    const storedNumeric = sanitized === '-' ? '' : sanitized;
+    currentValues[item.id] = storedNumeric;
     currentChecked[item.id] = false;
+    hasDirtyDraft = true;
+    hasDirtyAdminSync = true;
+    currentDraftUnexported = true;
     syncSignBtnState(sanitized);
     input.classList.toggle('cell-empty', isEmptyCellValue(sanitized));
     const tempValid = sanitized === '' || sanitized === '-' || sanitized === '.' || sanitized === '-.' || /^-?(?:\d+\.?\d*|\.\d+)$/.test(sanitized);
     input.classList.toggle('cell-warning', !tempValid);
     updateFilledStats();
-    saveDraftToStorage(false, { markUnexported: true });
-    scheduleAdminLiveSync(750);
   });
 
   input.addEventListener('blur', () => {
@@ -3431,27 +3928,40 @@ function createCellControl(item, idx) {
     if (isFreeText) {
       const trimmed = input.value.trim();
       const normalized = trimmed === '-' ? '' : trimmed;
-      if (input.value !== normalized) input.value = normalized;
+      if (input.value !== normalized) {
+        input.value = normalized;
+        hasDirtyDraft = true;
+        hasDirtyAdminSync = true;
+      }
       currentValues[item.id] = normalized;
       input.classList.toggle('cell-empty', isEmptyCellValue(normalized));
       input.classList.remove('cell-warning');
       updateFilledStats();
-      flushPendingDraftSave();
-      flushPendingAdminLiveSync();
+      if (hasDirtyDraft) {
+        saveDraftToStorage(true, { markUnexported: true });
+      }
+      if (hasDirtyAdminSync) {
+        scheduleAdminLiveSync(350);
+      }
       return;
     }
     let val = currentValues[item.id] || '';
-    if (val.trim() === '-') {
+    if (val.trim() === '-' || input.value.trim() === '-') {
       val = '';
       currentValues[item.id] = '';
+      currentChecked[item.id] = false;
       input.value = '';
       updateFilledStats();
     }
     syncSignBtnState(val);
     input.classList.toggle('cell-empty', isEmptyCellValue(val));
     input.classList.toggle('cell-warning', !isEmptyCellValue(val) && !isValidNumericValue(val));
-    flushPendingDraftSave();
-    flushPendingAdminLiveSync();
+    if (hasDirtyDraft) {
+      saveDraftToStorage(true, { markUnexported: true });
+    }
+    if (hasDirtyAdminSync) {
+      scheduleAdminLiveSync(350);
+    }
   });
 
   input.addEventListener('keydown', (e) => {
@@ -3530,14 +4040,19 @@ function renderHorizontalExcel(params) {
       currentSpan++;
     }
 
+    const tagTitleText = item.tag || item.equipment || '';
     const thTag = document.createElement('th');
     thTag.className = 'tag-header';
     thTag.setAttribute('data-col', idx);
+    thTag.title = item.label || tagTitleText;
     const idxSpan = document.createElement('span');
     idxSpan.className = 'col-index';
     idxSpan.textContent = `#${item.index}`;
+    const tagClamp = document.createElement('span');
+    tagClamp.className = 'excel-clamp-2';
+    tagClamp.textContent = tagTitleText;
     thTag.appendChild(idxSpan);
-    thTag.appendChild(document.createTextNode(item.tag || item.equipment || ''));
+    thTag.appendChild(tagClamp);
     tagFrag.appendChild(thTag);
 
     const thUnit = document.createElement('th');
@@ -3563,7 +4078,11 @@ function renderHorizontalExcel(params) {
     const th = document.createElement('th');
     th.className = 'eq-header';
     th.colSpan = eq.span;
-    th.textContent = eq.name;
+    th.title = eq.name;
+    const eqClamp = document.createElement('span');
+    eqClamp.className = 'excel-clamp-2';
+    eqClamp.textContent = eq.name;
+    th.appendChild(eqClamp);
     eqFrag.appendChild(th);
   });
 
@@ -3711,6 +4230,8 @@ function clearWorkspaceData() {
   currentChecked = {};
   importedTimingProfile = null;
   currentDraftUnexported = false;
+  hasDirtyDraft = false;
+  hasDirtyAdminSync = false;
   localStorage.removeItem(STORAGE_PREFIX + currentOperatorKey);
   setImportedFileBadge(null);
   updateDraftSavedIndicator(false);
@@ -3743,6 +4264,7 @@ async function unloadActiveFileConfirm() {
   showToast('File aktif dilepas & tabel dikosongkan', 'success');
   if (adminModeUnlocked) {
     await autoPullAdminDocIfEmpty(currentOperatorKey);
+    ensureAdminRealtimeSync();
   }
 }
 
@@ -3769,6 +4291,7 @@ async function resetFormConfirm() {
   clearWorkspaceData();
   if (adminModeUnlocked && !adminLiveSyncPaused) {
     await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+    ensureAdminRealtimeSync();
   }
   showToast(`Isian ${opName} berhasil direset`, 'success');
 }
