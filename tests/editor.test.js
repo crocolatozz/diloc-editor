@@ -15,12 +15,12 @@ const UNLOCKED = { diloc_admin_mode_unlocked_v1: '1', diloc_admin_auth_v1: 'refr
 const pill = page => page.locator('#liveSyncText').innerText();
 
 // Firebase ditiru dengan Rules baru: tulis tanpa token yang benar ditolak. Tidak ada request yang keluar.
-async function withEditor(storage, fn, { denied = false } = {}) {
+async function withEditor(storage, fn, { denied = false, beforePatch } = {}) {
   const browser = await chromium.launch();
   try {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, serviceWorkers: 'block' });
     const pushes = [];
-    await ctx.route(/^https?:/, route => {
+    await ctx.route(/^https?:/, async route => {
       const req = route.request();
       const url = new URL(req.url());
       if (url.origin === ORIGIN) {
@@ -50,6 +50,7 @@ async function withEditor(storage, fn, { denied = false } = {}) {
       }
       if (url.pathname.includes('/diloc_admin_mode/')) {
         if (req.method() !== 'PATCH') return route.fulfill({ status: 404, json: {} });
+        if (beforePatch && await beforePatch(req.postDataJSON()) === 'putus') return route.abort().catch(() => {});
         pushes.push(req.postDataJSON());
         return route.fulfill({ json: {} });
       }
@@ -203,6 +204,35 @@ test('UID tidak ada di Rules: Sync ditolak dan antrean disimpan', async () => {
     assert.equal(await page.evaluate(() => hasPendingAdminRetry('operator1')), true);
     assert.equal(await pill(page), 'Sync ditolak');
   }, { denied: true });
+});
+
+test('kiriman lama yang gagal belakangan tidak menimpa nilai baru', async () => {
+  let isFirstPush = true;
+  let releaseOld;
+  const oldPush = new Promise(res => { releaseOld = res; });
+  await withEditor(UNLOCKED, async (page, pushes) => {
+    const input = page.locator('.excel-input[data-index="0"]');
+    await page.waitForFunction(() => adminLiveSyncState !== 'syncing');
+    await input.fill('1.5');
+    await input.blur();
+    await page.waitForFunction(() => adminInFlightPushCount === 1);
+    await input.fill('2.5');
+    await input.blur();
+    await page.waitForFunction(() => adminLiveSyncState === 'synced');
+    releaseOld();
+    await page.waitForFunction(() => adminInFlightPushCount === 0);
+    assert.equal(await page.evaluate(() => hasPendingAdminRetry('operator1')), false);
+    await page.evaluate(() => processAdminRetryQueues());
+    assert.equal(cellsOf(pushes.at(-1))[0].value.stringValue, '2.5');
+    assert.equal(await pill(page), 'Live sync');
+  }, {
+    beforePatch: async push => {
+      if (cellsOf(push)[0].value.stringValue !== '1.5' || !isFirstPush) return '';
+      isFirstPush = false;
+      await oldPush;
+      return 'putus';
+    }
+  });
 });
 
 test('Push master meminta PIN dan membawa token', async () => {

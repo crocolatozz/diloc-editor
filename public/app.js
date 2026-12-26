@@ -1639,7 +1639,17 @@ function hasPendingAdminRetry(operatorKey) {
   return Boolean(getAdminRetryEntry(operatorKey));
 }
 
+// Hanya kiriman terbaru yang boleh masuk antrean, supaya nilai lama tidak menimpa nilai baru.
+const adminLatestPushes = {};
+const adminPatchControllers = {};
+
+function isLatestAdminPush(operatorKey, payload) {
+  const latest = adminLatestPushes[operatorKey];
+  return !latest || latest === payload.fields.exportedAt.stringValue;
+}
+
 function saveAdminRetryQueue(operatorKey, payload) {
+  if (!isLatestAdminPush(operatorKey, payload)) return;
   try {
     localStorage.setItem(getAdminRetryKey(operatorKey), JSON.stringify({
       operatorKey,
@@ -1936,8 +1946,12 @@ function parseFirestoreAdminDoc(docJson) {
 }
 
 async function sendAdminFirestorePatch(docId, payload, timeoutMs = 8000) {
+  const operatorKey = payload.fields.operatorId.stringValue;
   const idToken = await getAdminIdToken();
+  if (!isLatestAdminPush(operatorKey, payload)) throw new Error('Digantikan kiriman lebih baru');
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  if (adminPatchControllers[operatorKey]) adminPatchControllers[operatorKey].abort();
+  adminPatchControllers[operatorKey] = controller;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(`${FIRESTORE_ADMIN_BASE_URL}/${docId}`, {
@@ -2014,6 +2028,7 @@ async function syncAdminLiveStateToCloud(
   const exportedAtTag = payload.fields && payload.fields.exportedAt ? payload.fields.exportedAt.stringValue : '';
   const pushDigest = computeAdminCellsDigest(params, valuesMap);
 
+  adminLatestPushes[operatorKey] = exportedAtTag;
   adminLastLocalPushExportedAt = exportedAtTag;
   adminLastLocalPushDigest = pushDigest;
   adminLastLocalPushAt = Date.now();
@@ -2050,6 +2065,7 @@ async function syncAdminLiveStateToCloud(
       }
       throw new Error(`HTTP ${status || 'Network'}`);
     }
+    if (!isLatestAdminPush(operatorKey, payload)) return false;
     removeAdminRetryQueue(operatorKey);
     saveAdminLastSyncMeta(operatorKey, new Date());
     adminLastLocalPushAt = Date.now();
@@ -2059,6 +2075,7 @@ async function syncAdminLiveStateToCloud(
     }
     return true;
   } catch (err) {
+    if (!isLatestAdminPush(operatorKey, payload)) return false;
     if (!navigator.onLine || (err && err.name === 'AbortError') || (err && !String(err.message || '').startsWith('HTTP '))) {
       saveAdminRetryQueue(operatorKey, payload);
     }
@@ -2084,7 +2101,7 @@ async function processAdminRetryQueues() {
     for (const opKey of ops) {
       if (!adminModeUnlocked || adminLiveSyncPaused || !navigator.onLine) break;
       const entry = getAdminRetryEntry(opKey);
-      if (!entry) continue;
+      if (!entry || !isLatestAdminPush(opKey, entry.payload)) continue;
 
       if (opKey === currentOperatorKey && !adminLiveSyncPaused) {
         adminLiveSyncState = 'syncing';
@@ -2093,6 +2110,7 @@ async function processAdminRetryQueues() {
 
       try {
         const res = await sendAdminFirestorePatch(entry.docId, entry.payload, 8000);
+        if (!isLatestAdminPush(opKey, entry.payload)) continue;
         if (res && res.ok) {
           removeAdminRetryQueue(opKey);
           saveAdminLastSyncMeta(opKey, new Date());
@@ -2107,7 +2125,7 @@ async function processAdminRetryQueues() {
           }
         }
       } catch (_) {
-        if (opKey === currentOperatorKey && !adminLiveSyncPaused) {
+        if (isLatestAdminPush(opKey, entry.payload) && opKey === currentOperatorKey && !adminLiveSyncPaused) {
           adminLiveSyncState = 'error';
           refreshLiveSyncPillUI();
         }

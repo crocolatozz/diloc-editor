@@ -3,6 +3,7 @@
 ## [v1.15.0] - 2026-12-26 (Minor Feature)
 - **Login PIN lewat Firebase Auth**: Live sync dan Push master mengirim token login sehingga Firestore Rules bisa menolak tulisan dari orang lain. PIN tidak lagi tersimpan di kode. PIN lama tidak berlaku.
 - **Status Login di Pill Live Sync**: `Masukkan PIN` jika perangkat belum masuk atau PIN diganti, `Sync ditolak` jika UID tidak terdaftar di Rules. Perubahan yang belum terkirim tetap disimpan di antrean.
+- **Perbaikan Nilai Lama Menimpa Nilai Baru**: Saat sinyal putus-nyambung, kiriman lama yang gagal belakangan bisa masuk antrean dan dikirim ulang di atas nilai baru. Sekarang hanya kiriman terbaru yang dikirim dan diantrekan.
 - **Field `checked` Dihapus**: Sisa fitur Randomize DILOC Automator yang sudah tidak ada. File dan draft lama tetap bisa dibuka.
 - **Tes Otomatis**: Menambah tes Playwright (`npm test`) untuk Live sync, draft, import, dan export.
 
