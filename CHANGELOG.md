@@ -1,5 +1,12 @@
 # Changelog — DILOC Editor
 
+## [v1.15.0] - 2026-12-26 (Minor Feature)
+- **Waktu Isi per Sel (`filledAt`)**: Setiap nilai yang diketik mencatat waktunya, lalu ikut tersimpan di draft, Live sync, dan export JSON. DILOC Automator v2.5.0 memakainya untuk memperingatkan angka lama.
+- **Penanda Angka Lama**: Angka yang belum diperbarui lebih dari 60 menit ditandai oranye dan dihitung di indikator `Terisi`. Parameter teks/dropdown tidak dihitung. Draft dari versi lama ditandai lama sampai diketik ulang karena waktunya tidak diketahui.
+- **Field `checked` Dihapus**: Sisa fitur Randomize DILOC Automator yang sudah tidak ada. File lama tetap bisa di-import.
+
+---
+
 ## [v1.14.2] - 2026-12-15 (Patch)
 - **Kembalikan Keyboard Angka Ponsel (`inputMode="decimal"`) + Tombol `+/-` Anti-Double-Save**: Mengembalikan konfigurasi input numerik ke `inputMode="decimal"` agar virtual keyboard angka bawaan iOS/Android tampil otomatis, mempertahankan tombol cepat **`+/-`** di samping kolom angka dengan proteksi `preventDefault()` agar tidak memicu *blur* prematur maupun *double-save*, pengecualian *double-tap zoom guard* iOS + `touch-action: manipulation`, serta mencegah nilai kosong/`0` berubah menjadi strip tunggal `"-"` atau `"-0"` (tetap `checked: false` untuk `""`/`"-"` dengan normalisasi minus Unicode dan satuan asli utuh).
 - **Wrap 2 Baris Judul Parameter Desktop (Operator 1–3)**: Mengatur header equipment dan tag pada tabel horizontal desktop seluruh operator agar membungkus maksimal 2 baris rapi (`-webkit-line-clamp: 2`, `overflow: hidden`) tanpa meluber menimpa kolom sebelah, disertai atribut `title` berisi nama parameter lengkap.

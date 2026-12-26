@@ -1,4 +1,4 @@
-const APP_VERSION = '1.14.2';
+const APP_VERSION = '1.15.0';
 const MASTER_SCHEMA_VERSION = '1.12.2';
 const VERSION_STORAGE_KEY = 'pmr_editor_installed_version';
 const POST_UPDATE_TOAST_KEY = 'pmr_editor_post_update_reload';
@@ -25,10 +25,10 @@ const EXPECTED_OPERATOR_COUNTS = {
   operator2: 51,
   operator3: 45
 };
+const OLD_CELL_MINUTES = 60;
 const UPDATE_HIGHLIGHTS = [
-  'Keyboard angka bawaan ponsel (inputMode="decimal") dipulihkan bersama tombol cepat +/- anti-blur & anti-double-save serta proteksi angka kosong/0',
-  'Judul parameter pada tampilan horizontal desktop (Operator 1–3) kini wrap rapi maksimal 2 baris dengan tooltip judul lengkap agar tidak menimpa kolom sebelah',
-  'Live Sync realtime (onSnapshot) antarperangkat dengan echo/focus guard + highlight sel ~1 detik, auto-save pindah sel & visibility flush, serta auto-unregister SW dev/preview'
+  'Waktu isi kini dicatat per sel dan ikut terkirim ke DILOC Automator',
+  'Angka yang belum diperbarui lebih dari 60 menit ditandai oranye dan dihitung sebagai "lama"'
 ];
 
 const SVG_ICON_PATHS = {
@@ -66,7 +66,7 @@ function createSvgIcon(name, size = 16, extraClass = '') {
 let currentParameters = [];
 let currentOperatorKey = 'operator1';
 let currentValues = {};
-let currentChecked = {};
+let currentFilledAt = {}; // { [paramId]: waktu ISO nilai terakhir diketik, '' jika tidak diketahui }
 let currentViewMode = window.innerWidth < 768 ? 'vertical' : 'horizontal';
 let currentBadgeText = '';
 let importedTimingProfile = null;
@@ -148,6 +148,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   ensureAdminRealtimeSync();
   autoPullMasterFromFirestore();
+  setInterval(updateFilledStats, 60000);
 });
 
 window.addEventListener('pagehide', () => {
@@ -199,7 +200,7 @@ window.addEventListener('online', async () => {
   if (adminModeUnlocked && !adminLiveSyncPaused) {
     const flushedCount = await processAdminRetryQueues();
     if (flushedCount === 0 && (adminLiveSyncState === 'error' || hasDirtyAdminSync)) {
-      await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+      await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentFilledAt);
     } else {
       refreshLiveSyncPillUI();
     }
@@ -1599,7 +1600,7 @@ function getAdminLastSyncMeta(operatorKey) {
 
 function hasUnexportedLocalDraft(operatorKey = currentOperatorKey) {
   if (operatorKey === currentOperatorKey) {
-    const hasMemoryData = getFilledCellCount() > 0 || Object.values(currentChecked).some(Boolean);
+    const hasMemoryData = getFilledCellCount() > 0;
     if (hasMemoryData) {
       if (currentDraftUnexported) return true;
       const saved = loadDraftFromStorage(operatorKey);
@@ -1608,8 +1609,7 @@ function hasUnexportedLocalDraft(operatorKey = currentOperatorKey) {
   }
   const draft = loadDraftFromStorage(operatorKey);
   if (!draft) return false;
-  const hasDraftData = Object.values(draft.values || {}).some(v => !isEmptyCellValue(v))
-    || Object.values(draft.checked || {}).some(Boolean);
+  const hasDraftData = Object.values(draft.values || {}).some(v => !isEmptyCellValue(v));
   if (!hasDraftData) return false;
   return draft.unexported !== false;
 }
@@ -1732,7 +1732,7 @@ function flushPendingAdminLiveSync() {
       adminLiveSyncTimer = null;
     }
     hasDirtyAdminSync = false;
-    syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+    syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentFilledAt);
   }
 }
 
@@ -1748,7 +1748,7 @@ function scheduleAdminLiveSync(delayMs = 450) {
   const targetOpKey = currentOperatorKey;
   const targetParams = currentParameters.slice();
   const targetValues = { ...currentValues };
-  const targetChecked = { ...currentChecked };
+  const targetFilledAt = { ...currentFilledAt };
   const scheduledGen = adminSyncGeneration;
 
   adminLiveSyncTimer = setTimeout(() => {
@@ -1756,11 +1756,11 @@ function scheduleAdminLiveSync(delayMs = 450) {
     if (isApplyingCloudPull || !adminModeUnlocked || adminLiveSyncPaused) return;
     if (scheduledGen !== adminSyncGeneration || currentOperatorKey !== targetOpKey) return;
     hasDirtyAdminSync = false;
-    syncAdminLiveStateToCloud(targetOpKey, targetParams, targetValues, targetChecked, scheduledGen);
+    syncAdminLiveStateToCloud(targetOpKey, targetParams, targetValues, targetFilledAt, scheduledGen);
   }, delayMs);
 }
 
-function buildFirestoreAdminPayload(operatorKey, params, valuesMap, checkedMap) {
+function buildFirestoreAdminPayload(operatorKey, params, valuesMap, filledAtMap) {
   const opNumber = parseInt(String(operatorKey || '').replace(/\D+/g, ''), 10) || 1;
   const nowDate = new Date();
   const formattedLocalTime = formatLocalDateTime(nowDate);
@@ -1787,7 +1787,7 @@ function buildFirestoreAdminPayload(operatorKey, params, valuesMap, checkedMap) 
                   equipment: { stringValue: String(p.equipment || '') },
                   type: { stringValue: cellType },
                   value: { stringValue: valStr },
-                  checked: { booleanValue: valStr === '' ? false : Boolean(checkedMap[p.id]) }
+                  filledAt: { stringValue: valStr === '' ? '' : (filledAtMap[p.id] || '') }
                 }
               }
             };
@@ -1816,8 +1816,8 @@ function parseFirestoreAdminDoc(docJson) {
     const rawVal = f.value
       ? (f.value.stringValue ?? f.value.integerValue ?? f.value.doubleValue ?? '')
       : '';
-    const checked = Boolean(f.checked && f.checked.booleanValue);
-    parsedCells.push({ index: cellIdx, value: String(rawVal), checked });
+    const filledAt = toFilledAt(f.filledAt && f.filledAt.stringValue);
+    parsedCells.push({ index: cellIdx, value: String(rawVal), filledAt });
   });
 
   return parsedCells;
@@ -1841,13 +1841,13 @@ async function sendAdminFirestorePatch(docId, payload, timeoutMs = 8000) {
   }
 }
 
-function computeAdminCellsDigest(params, valuesMap, checkedMap) {
+function computeAdminCellsDigest(params, valuesMap, filledAtMap) {
   if (!Array.isArray(params) || params.length === 0) return '';
   return params.map((p, idx) => {
     const rawVal = valuesMap[p.id];
     const valStr = isEmptyCellValue(rawVal) ? '' : String(rawVal).trim();
-    const chk = valStr === '' ? 0 : (checkedMap[p.id] ? 1 : 0);
-    return `${idx}:${valStr}:${chk}`;
+    const filledAt = valStr === '' ? '' : (filledAtMap[p.id] || '');
+    return `${idx}:${valStr}:${filledAt}`;
   }).join('|');
 }
 
@@ -1863,8 +1863,8 @@ function computeNormalizedAdminCellsDigest(params, cellsList) {
     const cell = byIdx.get(idx);
     const cleanVal = cell ? normalizeCellValue(cell.value, p, false) : '';
     const valStr = isEmptyCellValue(cleanVal) ? '' : cleanVal;
-    const chk = valStr === '' ? 0 : (cell && cell.checked ? 1 : 0);
-    return `${idx}:${valStr}:${chk}`;
+    const filledAt = valStr === '' ? '' : cell.filledAt;
+    return `${idx}:${valStr}:${filledAt}`;
   }).join('|');
 }
 
@@ -1876,8 +1876,7 @@ function parseAdminSnapshotCells(rawCells) {
       const rawIdx = entry.index !== undefined ? Number(entry.index) : idx;
       const cellIdx = Number.isInteger(rawIdx) ? rawIdx : idx;
       const rawVal = (entry.value !== null && entry.value !== undefined) ? String(entry.value) : '';
-      const checked = Boolean(entry.checked);
-      parsed.push({ index: cellIdx, value: rawVal, checked });
+      parsed.push({ index: cellIdx, value: rawVal, filledAt: toFilledAt(entry.filledAt) });
     });
     return parsed;
   }
@@ -1888,7 +1887,7 @@ async function syncAdminLiveStateToCloud(
   operatorKey = currentOperatorKey,
   params = currentParameters,
   valuesMap = currentValues,
-  checkedMap = currentChecked,
+  filledAtMap = currentFilledAt,
   expectedGen = adminSyncGeneration
 ) {
   if (isApplyingCloudPull) return false;
@@ -1900,9 +1899,9 @@ async function syncAdminLiveStateToCloud(
 
   hasDirtyAdminSync = false;
   const docId = getAdminDocId(operatorKey);
-  const payload = buildFirestoreAdminPayload(operatorKey, params, valuesMap, checkedMap);
+  const payload = buildFirestoreAdminPayload(operatorKey, params, valuesMap, filledAtMap);
   const exportedAtTag = payload.fields && payload.fields.exportedAt ? payload.fields.exportedAt.stringValue : '';
-  const pushDigest = computeAdminCellsDigest(params, valuesMap, checkedMap);
+  const pushDigest = computeAdminCellsDigest(params, valuesMap, filledAtMap);
 
   adminLastLocalPushExportedAt = exportedAtTag;
   adminLastLocalPushDigest = pushDigest;
@@ -2032,7 +2031,7 @@ async function autoPullAdminDocIfEmpty(targetOpKey = currentOperatorKey, { initI
 
     if (!res || !res.ok) {
       if (res && res.status === 404 && initIfEmpty && !adminLiveSyncPaused && startGen === adminSyncGeneration && currentOperatorKey === targetOpKey) {
-        await syncAdminLiveStateToCloud(targetOpKey, currentParameters, currentValues, currentChecked, startGen);
+        await syncAdminLiveStateToCloud(targetOpKey, currentParameters, currentValues, currentFilledAt, startGen);
       }
       return false;
     }
@@ -2044,7 +2043,7 @@ async function autoPullAdminDocIfEmpty(targetOpKey = currentOperatorKey, { initI
     const cells = parseFirestoreAdminDoc(docJson);
     if (!cells || cells.length === 0) {
       if (initIfEmpty && !adminLiveSyncPaused) {
-        await syncAdminLiveStateToCloud(targetOpKey, currentParameters, currentValues, currentChecked, startGen);
+        await syncAdminLiveStateToCloud(targetOpKey, currentParameters, currentValues, currentFilledAt, startGen);
       }
       return false;
     }
@@ -2063,14 +2062,14 @@ async function autoPullAdminDocIfEmpty(targetOpKey = currentOperatorKey, { initI
     isApplyingCloudPull = true;
     try {
       currentValues = {};
-      currentChecked = {};
+      currentFilledAt = {};
       cells.forEach((cell) => {
         if (cell.index < 0 || cell.index >= currentParameters.length) return;
         const paramObj = currentParameters[cell.index];
         const cleanVal = normalizeCellValue(cell.value, paramObj, false);
         const isEmpty = isEmptyCellValue(cleanVal);
         currentValues[paramObj.id] = isEmpty ? '' : cleanVal;
-        currentChecked[paramObj.id] = isEmpty ? false : Boolean(cell.checked);
+        currentFilledAt[paramObj.id] = isEmpty ? '' : toFilledAt(cell.filledAt);
         if (!isEmpty) pulledCount++;
       });
 
@@ -2185,7 +2184,7 @@ function applyRemoteAdminSnapshot(targetOpKey, rawCells, meta = {}) {
     return false;
   }
 
-  const currentDigest = computeAdminCellsDigest(currentParameters, currentValues, currentChecked);
+  const currentDigest = computeAdminCellsDigest(currentParameters, currentValues, currentFilledAt);
   if (remoteDigest === currentDigest) {
     if (!adminLiveSyncPaused) {
       adminLiveSyncState = 'synced';
@@ -2217,14 +2216,14 @@ function applyRemoteAdminSnapshot(targetOpKey, rawCells, meta = {}) {
       const cleanVal = cell ? normalizeCellValue(cell.value, paramObj, false) : '';
       const isEmpty = isEmptyCellValue(cleanVal);
       const nextVal = isEmpty ? '' : cleanVal;
-      const nextChecked = isEmpty ? false : Boolean(cell && cell.checked);
+      const nextFilledAt = isEmpty ? '' : cell.filledAt;
 
       const prevVal = currentValues[paramObj.id] !== undefined ? String(currentValues[paramObj.id]) : '';
-      const prevChecked = Boolean(currentChecked[paramObj.id]);
+      const prevFilledAt = currentFilledAt[paramObj.id] || '';
 
-      if (prevVal !== nextVal || prevChecked !== nextChecked) {
+      if (prevVal !== nextVal || prevFilledAt !== nextFilledAt) {
         currentValues[paramObj.id] = nextVal;
-        currentChecked[paramObj.id] = nextChecked;
+        currentFilledAt[paramObj.id] = nextFilledAt;
         updateCellControlDomValue(paramObj, nextVal);
         changedEntries.push({ id: paramObj.id, idx });
         hasAnyChange = true;
@@ -2588,7 +2587,7 @@ async function handleSecretAdminUnlockFlow() {
     }
 
     setAdminLiveSyncPaused(false);
-    const ok = await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+    const ok = await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentFilledAt);
     if (ok) {
       showToast(`Admin Mode aktif. Data ${opName} disinkronkan ke cloud.`, 'success', 3800);
     } else {
@@ -2599,7 +2598,7 @@ async function handleSecretAdminUnlockFlow() {
 
   setAdminLiveSyncPaused(false);
   if (getFilledCellCount() > 0) {
-    const ok = await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+    const ok = await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentFilledAt);
     if (ok) {
       showToast(`Admin Mode aktif. Data ${opName} disinkronkan ke cloud.`, 'success', 3800);
     } else {
@@ -2716,7 +2715,7 @@ async function openLiveSyncControlModal() {
 
     setAdminLiveSyncPaused(false);
     if (filledNow > 0 || hasImported || hasUnexportedDraft) {
-      const ok = await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+      const ok = await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentFilledAt);
       if (ok) {
         showToast(`Live sync aktif. Data ${opName} disinkronkan ke cloud.`, 'success', 3800);
         await processAdminRetryQueues();
@@ -3478,7 +3477,7 @@ function persistDraftNow(options = {}) {
     if (options.markUnexported !== undefined) {
       currentDraftUnexported = Boolean(options.markUnexported);
     }
-    const hasData = Object.values(currentValues).some(v => !isEmptyCellValue(v)) || Object.values(currentChecked).some(Boolean);
+    const hasData = Object.values(currentValues).some(v => !isEmptyCellValue(v));
     if (!hasData && !importedTimingProfile && !currentBadgeText) {
       currentDraftUnexported = false;
       localStorage.removeItem(STORAGE_PREFIX + currentOperatorKey);
@@ -3488,7 +3487,7 @@ function persistDraftNow(options = {}) {
     const nowMs = Date.now();
     const payload = {
       values: currentValues,
-      checked: currentChecked,
+      filledAt: currentFilledAt,
       badge: currentBadgeText,
       timingProfile: importedTimingProfile,
       unexported: currentDraftUnexported,
@@ -3546,21 +3545,46 @@ function loadDraftFromStorage(operatorKey) {
   return null;
 }
 
+function toFilledAt(raw) {
+  const ms = typeof raw === 'string' ? Date.parse(raw) : NaN;
+  return Number.isNaN(ms) ? '' : new Date(ms).toISOString();
+}
+
+function markCellEdited(itemId) {
+  currentFilledAt[itemId] = isEmptyCellValue(currentValues[itemId]) ? '' : new Date().toISOString();
+}
+
+// Hanya angka: status dropdown/teks (pompa A/B, ON/OFF) wajar tidak berubah berjam-jam.
+// Aturan yang sama dipakai DILOC Automator untuk peringatan sebelum Play.
+function isCellOld(p) {
+  if (isTextParameter(p) || isEmptyCellValue(currentValues[p.id])) return false;
+  const filledAt = currentFilledAt[p.id];
+  return !filledAt || Date.now() - Date.parse(filledAt) > OLD_CELL_MINUTES * 60000;
+}
+
 function updateFilledStats() {
   const total = currentParameters.length;
   let filled = 0;
+  let oldCount = 0;
   currentParameters.forEach(p => {
     if (!isEmptyCellValue(currentValues[p.id])) {
       filled++;
     }
+    const isOld = isCellOld(p);
+    if (isOld) oldCount++;
+    const inputEl = document.getElementById(`input_${p.id}`);
+    if (inputEl) inputEl.classList.toggle('cell-old', isOld);
   });
 
   const emptyCount = Math.max(0, total - filled);
 
   const badge = document.getElementById('filledCountBadge');
   if (badge) {
-    badge.textContent = `Terisi: ${filled} / ${total}`;
-    if (total > 0 && filled === total) {
+    badge.textContent = `Terisi: ${filled} / ${total}${oldCount > 0 ? ` · ${oldCount} lama` : ''}`;
+    badge.title = oldCount > 0
+      ? `${oldCount} angka belum diperbarui lebih dari ${OLD_CELL_MINUTES} menit`
+      : '';
+    if (total > 0 && filled === total && oldCount === 0) {
       badge.classList.add('complete');
     } else {
       badge.classList.remove('complete');
@@ -3644,7 +3668,7 @@ async function loadParameter(operatorKey, options = {}) {
   }
 
   currentValues = {};
-  currentChecked = {};
+  currentFilledAt = {};
   importedTimingProfile = null;
   currentDraftUnexported = false;
   hasDirtyDraft = false;
@@ -3656,8 +3680,8 @@ async function loadParameter(operatorKey, options = {}) {
       if (draft.values[p.id] !== undefined) {
         currentValues[p.id] = normalizeCellValue(draft.values[p.id], p, false);
       }
-      if (draft.checked && typeof draft.checked === 'object' && draft.checked[p.id] !== undefined) {
-        currentChecked[p.id] = Boolean(draft.checked[p.id]);
+      if (draft.filledAt && !isEmptyCellValue(currentValues[p.id])) {
+        currentFilledAt[p.id] = toFilledAt(draft.filledAt[p.id]);
       }
     });
     if (draft.timingProfile) {
@@ -3668,7 +3692,7 @@ async function loadParameter(operatorKey, options = {}) {
     } else {
       setImportedFileBadge(null);
     }
-    const draftHasData = Object.values(currentValues).some(v => !isEmptyCellValue(v)) || Object.values(currentChecked).some(Boolean);
+    const draftHasData = Object.values(currentValues).some(v => !isEmptyCellValue(v));
     currentDraftUnexported = draftHasData ? (draft.unexported !== false) : false;
     updateDraftSavedIndicator(true, draft.updatedAt);
   } else {
@@ -3735,7 +3759,7 @@ function createCellControl(item, idx) {
       if (isApplyingCloudPull) return;
       const val = normalizeCellValue(select.value, item, false);
       currentValues[item.id] = val;
-      currentChecked[item.id] = false;
+      markCellEdited(item.id);
       select.classList.toggle('cell-empty', isEmptyCellValue(val));
       select.classList.toggle('cell-warning', !isEmptyCellValue(val) && !choiceOpts.includes(val));
       updateFilledStats();
@@ -3817,7 +3841,7 @@ function createCellControl(item, idx) {
         if (input.value !== '' || (currentValues[item.id] || '') !== '') {
           input.value = '';
           currentValues[item.id] = '';
-          currentChecked[item.id] = false;
+          markCellEdited(item.id);
           syncSignBtnState('');
           input.classList.add('cell-empty');
           input.classList.remove('cell-warning');
@@ -3832,7 +3856,7 @@ function createCellControl(item, idx) {
         if (input.value !== cleanZero || (currentValues[item.id] || '') !== cleanZero) {
           input.value = cleanZero;
           currentValues[item.id] = cleanZero;
-          currentChecked[item.id] = false;
+          markCellEdited(item.id);
           syncSignBtnState(cleanZero);
           input.classList.toggle('cell-empty', isEmptyCellValue(cleanZero));
           input.classList.toggle('cell-warning', !isEmptyCellValue(cleanZero) && !isValidNumericValue(cleanZero));
@@ -3850,7 +3874,7 @@ function createCellControl(item, idx) {
       const nextVal = sanitized.startsWith('-') ? sanitized.slice(1) : `-${sanitized}`;
       input.value = nextVal;
       currentValues[item.id] = nextVal;
-      currentChecked[item.id] = false;
+      markCellEdited(item.id);
       syncSignBtnState(nextVal);
       input.classList.toggle('cell-empty', isEmptyCellValue(nextVal));
       const tempValid = nextVal === '' || nextVal === '.' || nextVal === '-.' || /^-?(?:\d+\.?\d*|\.\d+)$/.test(nextVal);
@@ -3886,7 +3910,7 @@ function createCellControl(item, idx) {
     if (isFreeText) {
       const storedVal = raw.trim() === '-' ? '' : raw;
       currentValues[item.id] = storedVal;
-      currentChecked[item.id] = false;
+      markCellEdited(item.id);
       hasDirtyDraft = true;
       hasDirtyAdminSync = true;
       currentDraftUnexported = true;
@@ -3912,7 +3936,7 @@ function createCellControl(item, idx) {
 
     const storedNumeric = sanitized === '-' ? '' : sanitized;
     currentValues[item.id] = storedNumeric;
-    currentChecked[item.id] = false;
+    markCellEdited(item.id);
     hasDirtyDraft = true;
     hasDirtyAdminSync = true;
     currentDraftUnexported = true;
@@ -3949,7 +3973,7 @@ function createCellControl(item, idx) {
     if (val.trim() === '-' || input.value.trim() === '-') {
       val = '';
       currentValues[item.id] = '';
-      currentChecked[item.id] = false;
+      markCellEdited(item.id);
       input.value = '';
       updateFilledStats();
     }
@@ -4227,7 +4251,7 @@ function clearWorkspaceData() {
   cancelPendingDraftSave();
   removeAdminRetryQueue(currentOperatorKey);
   currentValues = {};
-  currentChecked = {};
+  currentFilledAt = {};
   importedTimingProfile = null;
   currentDraftUnexported = false;
   hasDirtyDraft = false;
@@ -4290,7 +4314,7 @@ async function resetFormConfirm() {
   if (!confirmed) return;
   clearWorkspaceData();
   if (adminModeUnlocked && !adminLiveSyncPaused) {
-    await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentChecked);
+    await syncAdminLiveStateToCloud(currentOperatorKey, currentParameters, currentValues, currentFilledAt);
     ensureAdminRealtimeSync();
   }
   showToast(`Isian ${opName} berhasil direset`, 'success');
@@ -4634,7 +4658,7 @@ function applyDilocAutomatorPreset(cells, fileName) {
     setAdminLiveSyncPaused(true);
   }
   currentValues = {};
-  currentChecked = {};
+  currentFilledAt = {};
   importedTimingProfile = null;
   let populatedCount = 0;
 
@@ -4648,7 +4672,7 @@ function applyDilocAutomatorPreset(cells, fileName) {
     const cleanVal = normalizeCellValue(rawVal, paramObj, false);
     const isEmpty = isEmptyCellValue(cleanVal);
     currentValues[paramObj.id] = isEmpty ? '' : cleanVal;
-    currentChecked[paramObj.id] = isEmpty ? false : Boolean(cell.checked);
+    currentFilledAt[paramObj.id] = isEmpty ? '' : toFilledAt(cell.filledAt);
     if (!isEmpty) populatedCount++;
   });
 
@@ -4667,7 +4691,7 @@ function applyMappedValues(rawValues, fileName, timingProfile = null) {
     setAdminLiveSyncPaused(true);
   }
   currentValues = {};
-  currentChecked = {};
+  currentFilledAt = {};
   importedTimingProfile = timingProfile;
   let populatedCount = 0;
 
@@ -4938,7 +4962,7 @@ function buildExportArtifact() {
           equipment: p.equipment || '',
           type: cellType,
           value: valStr,
-          checked: valStr === '' ? false : Boolean(currentChecked[p.id])
+          filledAt: valStr === '' ? '' : (currentFilledAt[p.id] || '')
         };
       })
     };
