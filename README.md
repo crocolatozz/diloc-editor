@@ -1,6 +1,6 @@
 # DILOC Editor — Logsheet DILOC Urea 1B
 
-![Version](https://img.shields.io/badge/version-1.15.0-10b981?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.14.3-10b981?style=flat-square)
 ![Vite](https://img.shields.io/badge/build-Vite-646cff?style=flat-square&logo=vite&logoColor=white)
 ![PWA](https://img.shields.io/badge/PWA-Offline%20Ready-0ea5e9?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-iOS%20%7C%20Android%20%7C%20Web-334155?style=flat-square)
@@ -18,7 +18,7 @@ Aplikasi web progresif (**PWA**) ringan berbasis **Vite + Vanilla JavaScript** u
   - **Operator 2:** 51 parameter lapangan
   - **Operator 3:** 45 parameter lapangan
 - **Integrasi Penuh DILOC Automator (`.json`) & Macro PMR (`.pmr`)**
-  - Mendukung export preset native **`DILOC Automator (.json)`** (`format: "diloc-automator-preset"`, `version: "2.1.2"`) dengan nama `DILOC_OpLap{op}_YYYY-MM-DD_HH-mm.json`, pemetaan `index` 0-based lengkap, `type` (`"number"` / `"text"`), `value` string, dan waktu isi per sel `filledAt`.
+  - Mendukung export preset native **`DILOC Automator (.json)`** (`format: "diloc-automator-preset"`, `version: "2.1.2"`) dengan nama `DILOC_OpLap{op}_YYYY-MM-DD_HH-mm.json`, pemetaan `index` 0-based lengkap, `type` (`"number"` / `"text"`), `value` string.
   - Mendukung export **`Macro PMR (.pmr)`** (`DILOC_OpLap{op}_YYYY-MM-DD_HH-mm.pmr`) dengan kecepatan playback **Normal** terkalibrasi.
 - **Sinkronisasi Master Parameter Firestore REST API (`urea1b-project-database`)**
   - Auto-Pull koleksi `diloc_master_parameter` (`oplap_1`, `oplap_2`, `oplap_3`) saat aplikasi online dengan cache `localStorage`, timestamp lokal **`Disinkronkan DD/MM/YY HH:mm`**, penanda `schemaVersion` (`1.12.2`), dan fallback database master bersih bawaan (`167`, `51`, `45` item) yang selalu siap saat offline.
@@ -29,8 +29,6 @@ Aplikasi web progresif (**PWA**) ringan berbasis **Vite + Vanilla JavaScript** u
 - **Control Card, Sticky Toolbar, & Auto-save (`DD/MM/YY HH:mm`)**
   - Control Card 2 baris rata kanan di HP portrait (`< 768px`) dan 1 baris horizontal di landscape/tablet/desktop (`>= 768px`) dengan label `Pilih Operator` dan `Format File` yang konsisten tampil, disertai Sticky Toolbar pencarian + indikator status **`Terisi: X / Y`** & **`Auto-save`** serta strip aksi `Sel Kosong` / `Reset` di atas card tabel.
   - Setiap ketikan tersimpan otomatis di `localStorage` beserta stempel waktu lokal (`DD/MM/YY HH:mm`).
-- **Penanda Angka Lama**
-  - Angka yang belum diperbarui lebih dari 60 menit ditandai oranye dan dihitung di indikator (`Terisi: X / Y · N lama`). Waktu isi per sel ikut terkirim agar DILOC Automator bisa memperingatkan sebelum Play.
 - **Native App Experience (iOS & Android)**
   - Mendukung instalasi *Add to Home Screen* dengan *Splash Screen* 1 lapis murni bawaan sistem (`apple-touch-startup-image` di iOS & WebAPK di Android) disertai transisi masuk *smooth fade-in* CSS murni dan berjalan penuh offline (*Service Worker*).
   - Optimasi *safe-area* atas & bawah anti-balok hitam untuk iPhone, input `16px` anti-zoom di iOS Safari, toast notification multi-varian, serta *haptic feedback* di Android.

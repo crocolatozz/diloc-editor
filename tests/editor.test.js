@@ -9,7 +9,6 @@ const ROOT = path.join(import.meta.dirname, '..');
 const ORIGIN = 'http://editor.test';
 const DRAFT_KEY = 'pmr_editor_draft_v1_operator1';
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
-const minutesAgo = n => new Date(Date.now() - n * 60000).toISOString();
 
 // Firestore ditiru: GET 404, PATCH ditampung. Tidak ada request yang keluar.
 async function withEditor(storage, fn) {
@@ -52,81 +51,70 @@ async function withEditor(storage, fn) {
   }
 }
 
-const ids = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/data/operator1.json'), 'utf8'));
+const params = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/data/operator1.json'), 'utf8'));
 const cellsOf = push => push.fields.cells.arrayValue.values.map(v => v.mapValue.fields);
 const badge = page => page.locator('#filledCountBadge').innerText();
 
-test('waktu isi per sel terkirim, sel lain tetap waktu lama', async () => {
+test('Live sync mengirim nilai, draft lama dengan checked tetap terbuka', async () => {
   await withEditor({ diloc_admin_mode_unlocked_v1: '1' }, async (page, pushes) => {
     const [idA, idB] = await page.evaluate(() => [0, 1].map(i => currentParameters[i].id));
-    const old = minutesAgo(90);
-    await page.evaluate(([key, values, filledAt]) => {
-      localStorage.setItem(key, JSON.stringify({ values, filledAt, updatedAt: Date.now() }));
-    }, [DRAFT_KEY, { [idA]: '10.5', [idB]: '20.5' }, { [idA]: old, [idB]: old }]);
+    await page.evaluate(([key, values, checked]) => {
+      localStorage.setItem(key, JSON.stringify({ values, checked, updatedAt: Date.now() }));
+    }, [DRAFT_KEY, { [idA]: '10.5', [idB]: '20.5' }, { [idA]: true }]);
     await page.reload();
-    await page.locator(`#input_${idA}.cell-old`).waitFor();
-    assert.match(await badge(page), /Terisi: 2 \/ 167 · 2 lama/);
+    await page.waitForFunction(() => getFilledCellCount() === 2);
 
-    const start = Date.now();
     await page.locator(`#input_${idA}`).fill('11.5');
     await page.locator(`#input_${idA}`).blur();
-    await assert.doesNotReject(page.waitForFunction(() => adminLiveSyncState === 'synced'));
-    assert.match(await badge(page), /· 1 lama/);
+    await page.waitForFunction(() => adminLiveSyncState === 'synced');
+    assert.equal(await badge(page), 'Terisi: 2 / 167');
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
-
-    const cells = cellsOf(pushes.at(-1));
-    assert.equal(cells.length, ids.length);
-    assert.equal(cells[0].value.stringValue, '11.5');
-    assert.ok(Date.parse(cells[0].filledAt.stringValue) >= start - 1000);
-    assert.equal(cells[1].filledAt.stringValue, old);
-    assert.equal(cells[2].filledAt.stringValue, '');
-    assert.ok(!('checked' in cells[0]));
     if (process.env.PUSH_OUT) fs.writeFileSync(process.env.PUSH_OUT, JSON.stringify(pushes.at(-1)));
 
+    const cells = cellsOf(pushes.at(-1));
+    assert.equal(cells.length, params.length);
+    assert.deepEqual(cells.slice(0, 3).map(c => c.value.stringValue), ['11.5', '20.5', '']);
+    assert.deepEqual(Object.keys(cells[0]).sort(), ['equipment', 'index', 'tag', 'type', 'value']);
+
     await page.reload();
-    await page.locator(`#input_${idB}.cell-old`).waitFor();
-    assert.match(await badge(page), /· 1 lama/);
+    await page.waitForFunction(() => getFilledCellCount() === 2);
+    assert.equal(await page.locator(`#input_${idA}`).inputValue(), '11.5');
   });
 });
 
-test('mengosongkan sel ikut menghapus waktunya', async () => {
+test('mengosongkan satu-satunya sel menghapus draft', async () => {
   await withEditor({}, async page => {
     const input = page.locator('.excel-input[data-index="0"]');
     await input.fill('5');
     await input.fill('');
     await input.blur();
-    assert.deepEqual(await page.evaluate(() => Object.values(currentFilledAt)), ['']);
     assert.equal(await page.evaluate(k => localStorage.getItem(k), DRAFT_KEY), null);
   });
 });
 
-test('import: file lama tanpa waktu dianggap lama, waktu dari file dipertahankan', async () => {
+test('import JSON lama dengan checked, lalu export tanpa checked', async () => {
   await withEditor({}, async page => {
-    const fresh = minutesAgo(5);
-    const cells = ids.map((_, index) => ({ index, value: index < 2 ? '7.5' : '', checked: true }));
-    cells[1].filledAt = fresh;
+    const cells = params.map((_, index) => ({ index, value: index < 2 ? '7.5' : '', checked: true }));
     await page.locator('#importFileInput').setInputFiles({
       name: 'x.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({ format: 'diloc-automator-preset', version: '2.1.2', opLap: 1, cells }))
     });
     await page.waitForFunction(() => getFilledCellCount() === 2);
-    assert.match(await badge(page), /· 1 lama/);
-    const exported = await page.evaluate(() => JSON.parse(buildExportArtifact().content).cells.slice(0, 2));
-    assert.deepEqual(exported.map(c => c.filledAt), ['', fresh]);
+    const exported = await page.evaluate(() => JSON.parse(buildExportArtifact().content).cells);
+    assert.equal(exported.length, params.length);
+    assert.deepEqual(exported.slice(0, 3).map(c => c.value), ['7.5', '7.5', '']);
+    assert.ok(exported.every(c => !('checked' in c)));
   });
 });
 
-test('data dari HP lain membawa waktu isinya', async () => {
+test('data dari HP lain diterapkan, data yang sama diabaikan', async () => {
   await withEditor({ diloc_admin_mode_unlocked_v1: '1' }, async page => {
-    const old = minutesAgo(120);
-    const applied = await page.evaluate(filledAt => applyRemoteAdminSnapshot(
-      'operator1',
-      [{ index: 0, value: '9.5', filledAt }, { index: 1, value: '8.5', filledAt: new Date().toISOString() }],
-      { exportedAt: 'x' }
-    ), old);
-    assert.equal(applied, true);
-    assert.equal(await page.evaluate(() => currentFilledAt[currentParameters[0].id]), old);
-    assert.match(await badge(page), /Terisi: 2 \/ 167 · 1 lama/);
+    const apply = value => page.evaluate(v => applyRemoteAdminSnapshot(
+      'operator1', [{ index: 0, value: v, checked: true }], { exportedAt: 'x' }
+    ), value);
+    assert.equal(await apply('9.5'), true);
+    assert.equal(await page.locator('.excel-input[data-index="0"]').inputValue(), '9.5');
+    assert.equal(await apply('9.5'), false);
   });
 });

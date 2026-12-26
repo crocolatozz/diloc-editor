@@ -1,9 +1,8 @@
 # Changelog — DILOC Editor
 
-## [v1.15.0] - 2026-12-26 (Minor Feature)
-- **Waktu Isi per Sel (`filledAt`)**: Setiap nilai yang diketik mencatat waktunya, lalu ikut tersimpan di draft, Live sync, dan export JSON. DILOC Automator v2.5.0 memakainya untuk memperingatkan angka lama.
-- **Penanda Angka Lama**: Angka yang belum diperbarui lebih dari 60 menit ditandai oranye dan dihitung di indikator `Terisi`. Parameter teks/dropdown tidak dihitung. Draft dari versi lama ditandai lama sampai diketik ulang karena waktunya tidak diketahui.
-- **Field `checked` Dihapus**: Sisa fitur Randomize DILOC Automator yang sudah tidak ada. File lama tetap bisa di-import.
+## [v1.14.3] - 2026-12-26 (Patch)
+- **Field `checked` Dihapus**: Sisa fitur Randomize DILOC Automator yang sudah tidak ada. File dan draft lama tetap bisa dibuka.
+- **Tes Otomatis**: Menambah tes Playwright (`npm test`) untuk Live sync, draft, import, dan export.
 
 ---
 
