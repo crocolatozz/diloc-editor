@@ -1,4 +1,4 @@
-const APP_VERSION = '1.14.3';
+const APP_VERSION = '1.15.0';
 const MASTER_SCHEMA_VERSION = '1.12.2';
 const VERSION_STORAGE_KEY = 'pmr_editor_installed_version';
 const POST_UPDATE_TOAST_KEY = 'pmr_editor_post_update_reload';
@@ -17,7 +17,10 @@ const ADMIN_MODE_STORAGE_KEY = 'diloc_admin_mode_unlocked_v1';
 const ADMIN_LIVE_SYNC_PAUSED_KEY = 'diloc_admin_live_sync_paused_v1';
 const ADMIN_RETRY_PREFIX = 'diloc_admin_retry_v1_';
 const ADMIN_LAST_SYNC_META_KEY = 'diloc_admin_last_sync_meta_v1';
-const ADMIN_PIN_CODE = '170057';
+// Penanda project, bukan rahasia. Yang membatasi tulis adalah login + Firestore Rules.
+const FIREBASE_API_KEY = 'AIzaSyDtjaf21KYBUIqjhQUa9g0JLKrAhn65PzE';
+const ADMIN_AUTH_EMAIL = 'diloc-editor@example.com';
+const ADMIN_AUTH_STORAGE_KEY = 'diloc_admin_auth_v1';
 const MASTER_CACHE_PREFIX = 'diloc_master_cache_v1_';
 const MASTER_SYNC_META_KEY = 'diloc_master_sync_meta_v1';
 const EXPECTED_OPERATOR_COUNTS = {
@@ -26,7 +29,7 @@ const EXPECTED_OPERATOR_COUNTS = {
   operator3: 45
 };
 const UPDATE_HIGHLIGHTS = [
-  'Pembersihan data internal agar formatnya selaras dengan DILOC Automator v2.5.0'
+  'Live sync dan Push master kini memakai login PIN yang diperiksa server. PIN lama tidak berlaku, masukkan PIN baru sekali di tiap perangkat'
 ];
 
 const SVG_ICON_PATHS = {
@@ -95,6 +98,9 @@ let activeModalSyncUpdater = null;
 let adminModeUnlocked = false;
 let adminLiveSyncPaused = false;
 let adminLiveSyncState = 'idle'; // 'idle' | 'syncing' | 'synced' | 'paused' | 'error'
+let adminAuthIssue = ''; // '' | 'login' (perlu PIN) | 'denied' (ditolak Firestore Rules)
+let adminIdToken = null; // { value, expiresAtMs }
+let adminTokenRefreshPromise = null;
 let adminLiveSyncTimer = null;
 let adminSyncGeneration = 0;
 let adminLogoTapCount = 0;
@@ -1453,7 +1459,7 @@ async function handlePushMasterToFirestore() {
     dismissValue: false
   });
 
-  if (!confirmed) {
+  if (!confirmed || (!getAdminRefreshToken() && !(await openAdminPinModal()))) {
     openVersionCheckModal();
     return;
   }
@@ -1473,11 +1479,12 @@ async function handlePushMasterToFirestore() {
       { opNum: 3, key: 'operator3', data: d3 }
     ];
 
+    const idToken = await getAdminIdToken();
     for (const entry of entries) {
       const payload = buildFirestoreMasterPayload(entry.opNum, entry.data);
       const res = await fetch(`${FIRESTORE_BASE_URL}/oplap_${entry.opNum}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
         body: JSON.stringify(payload),
         signal: controller ? controller.signal : undefined
       });
@@ -1501,6 +1508,107 @@ async function handlePushMasterToFirestore() {
   } finally {
     isPushingMaster = false;
     refreshMasterSyncBadgeUI();
+  }
+}
+
+/* ================= LOGIN PIN (FIREBASE AUTH) ================= */
+
+function getAdminRefreshToken() {
+  try {
+    return localStorage.getItem(ADMIN_AUTH_STORAGE_KEY) || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function saveAdminSession(idToken, refreshToken, expiresInSec) {
+  adminIdToken = { value: idToken, expiresAtMs: Date.now() + (Number(expiresInSec) || 3600) * 1000 };
+  adminAuthIssue = '';
+  localStorage.setItem(ADMIN_AUTH_STORAGE_KEY, refreshToken);
+}
+
+function requireAdminLogin() {
+  adminIdToken = null;
+  adminAuthIssue = 'login';
+  try {
+    localStorage.removeItem(ADMIN_AUTH_STORAGE_KEY);
+  } catch (_) {}
+}
+
+async function postFirebaseAuth(url, body, contentType) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(`${url}?key=${FIREBASE_API_KEY}`, {
+      method: 'POST',
+      headers: { 'Content-Type': contentType },
+      body,
+      signal: controller.signal
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok) return json;
+    const err = new Error('Login Firebase ditolak');
+    err.authCode = String((json.error && json.error.message) || `HTTP_${res.status}`).split(/[ :]/)[0];
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function signInWithAdminPin(pin) {
+  const json = await postFirebaseAuth(
+    'https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword',
+    JSON.stringify({ email: ADMIN_AUTH_EMAIL, password: pin, returnSecureToken: true }),
+    'application/json'
+  );
+  saveAdminSession(json.idToken, json.refreshToken, json.expiresIn);
+}
+
+function describePinError(err) {
+  const code = err && err.authCode;
+  if (!code) return 'Tidak bisa terhubung ke server. Cek koneksi lalu coba lagi.';
+  if (['INVALID_LOGIN_CREDENTIALS', 'INVALID_PASSWORD', 'EMAIL_NOT_FOUND', 'MISSING_PASSWORD'].includes(code)) return 'PIN salah.';
+  if (code === 'TOO_MANY_ATTEMPTS_TRY_LATER') return 'Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.';
+  if (code === 'USER_DISABLED') return 'Akun Editor dinonaktifkan di Firebase.';
+  if (['OPERATION_NOT_ALLOWED', 'PASSWORD_LOGIN_DISABLED'].includes(code)) return 'Login Email/Password belum diaktifkan di Firebase.';
+  return `Login gagal (${code}).`;
+}
+
+async function getAdminIdToken() {
+  if (adminIdToken && adminIdToken.expiresAtMs - Date.now() > 60000) return adminIdToken.value;
+  const refreshToken = getAdminRefreshToken();
+  if (!refreshToken) {
+    requireAdminLogin();
+    throw new Error('Perlu masuk dengan PIN');
+  }
+  if (!adminTokenRefreshPromise) {
+    adminTokenRefreshPromise = postFirebaseAuth(
+      'https://securetoken.googleapis.com/v1/token',
+      new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken }).toString(),
+      'application/x-www-form-urlencoded'
+    ).then((json) => {
+      saveAdminSession(json.id_token, json.refresh_token, json.expires_in);
+      return json.id_token;
+    }).catch((err) => {
+      // PIN diganti, akun dihapus, atau akun dinonaktifkan
+      if (['TOKEN_EXPIRED', 'USER_DISABLED', 'USER_NOT_FOUND', 'INVALID_REFRESH_TOKEN'].includes(err.authCode)) {
+        requireAdminLogin();
+      }
+      throw err;
+    }).finally(() => {
+      adminTokenRefreshPromise = null;
+    });
+  }
+  return adminTokenRefreshPromise;
+}
+
+function noteAdminWriteStatus(status) {
+  if (status === 401) {
+    adminIdToken = null; // minta token baru pada percobaan berikutnya
+  } else if (status === 403) {
+    adminAuthIssue = 'denied';
+  } else if (status >= 200 && status < 300) {
+    adminAuthIssue = '';
   }
 }
 
@@ -1631,6 +1739,7 @@ function initAdminModeState() {
     adminModeUnlocked = false;
     adminLiveSyncPaused = false;
   }
+  adminAuthIssue = adminModeUnlocked && !getAdminRefreshToken() ? 'login' : '';
   if (adminLiveSyncPaused) {
     adminLiveSyncState = 'paused';
   } else if (adminModeUnlocked && hasPendingAdminRetry(currentOperatorKey) && !navigator.onLine) {
@@ -1678,7 +1787,12 @@ function refreshLiveSyncPillUI() {
   let labelText = 'Live sync';
   let titleText = `Live sync aktif (${OPERATOR_SHORT_NAMES[currentOperatorKey] || currentOperatorKey}) — ketuk untuk kontrol`;
 
-  if (adminLiveSyncPaused || adminLiveSyncState === 'paused') {
+  if (adminAuthIssue === 'login') {
+    stateClass = 'state-error';
+    iconName = 'lock';
+    labelText = 'Masukkan PIN';
+    titleText = 'Live sync berhenti sampai Anda masuk dengan PIN — ketuk untuk masuk';
+  } else if (adminLiveSyncPaused || adminLiveSyncState === 'paused') {
     stateClass = 'state-paused';
     iconName = 'pause';
     labelText = 'Sync paused';
@@ -1689,6 +1803,11 @@ function refreshLiveSyncPillUI() {
     spinning = true;
     labelText = 'Live sync...';
     titleText = 'Menyinkronkan data ke cloud...';
+  } else if (adminLiveSyncState === 'error' && adminAuthIssue === 'denied') {
+    stateClass = 'state-error';
+    iconName = 'alertTriangle';
+    labelText = 'Sync ditolak';
+    titleText = 'Akun Editor tidak diizinkan oleh Firestore Rules — cek UID-nya';
   } else if (adminLiveSyncState === 'error') {
     stateClass = 'state-error';
     iconName = 'alertTriangle';
@@ -1817,16 +1936,18 @@ function parseFirestoreAdminDoc(docJson) {
 }
 
 async function sendAdminFirestorePatch(docId, payload, timeoutMs = 8000) {
+  const idToken = await getAdminIdToken();
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(`${FIRESTORE_ADMIN_BASE_URL}/${docId}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
       body: JSON.stringify(payload),
       signal: controller ? controller.signal : undefined
     });
     if (timer) clearTimeout(timer);
+    noteAdminWriteStatus(res.status);
     return res;
   } catch (err) {
     if (timer) clearTimeout(timer);
@@ -1924,7 +2045,7 @@ async function syncAdminLiveStateToCloud(
     const res = await sendAdminFirestorePatch(docId, payload, 8000);
     if (!res || !res.ok) {
       const status = res ? res.status : 0;
-      if (!res || status >= 500 || status === 429 || status === 408) {
+      if (!res || status >= 500 || [401, 403, 408, 429].includes(status)) {
         saveAdminRetryQueue(operatorKey, payload);
       }
       throw new Error(`HTTP ${status || 'Network'}`);
@@ -1976,8 +2097,14 @@ async function processAdminRetryQueues() {
           removeAdminRetryQueue(opKey);
           saveAdminLastSyncMeta(opKey, new Date());
           flushedCount++;
-        } else if (res && res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-          removeAdminRetryQueue(opKey);
+        } else {
+          if (res && res.status >= 400 && res.status < 500 && ![401, 403, 408, 429].includes(res.status)) {
+            removeAdminRetryQueue(opKey);
+          }
+          if (opKey === currentOperatorKey && !adminLiveSyncPaused) {
+            adminLiveSyncState = 'error';
+            refreshLiveSyncPillUI();
+          }
         }
       } catch (_) {
         if (opKey === currentOperatorKey && !adminLiveSyncPaused) {
@@ -2446,7 +2573,7 @@ function openAdminPinModal() {
 
     bodyEl.innerHTML = '';
     const desc = document.createElement('p');
-    desc.textContent = 'Masukkan PIN otorisasi untuk mengaktifkan Admin Mode secara permanen di perangkat ini.';
+    desc.textContent = 'Masukkan PIN untuk mengirim data ke cloud. Cukup sekali di perangkat ini.';
     bodyEl.appendChild(desc);
 
     const pinInput = document.createElement('input');
@@ -2485,19 +2612,30 @@ function openAdminPinModal() {
       closeModal(false);
     });
 
-    const verifyAndSubmit = () => {
+    const verifyAndSubmit = async () => {
       const entered = (pinInput.value || '').trim();
-      if (entered === ADMIN_PIN_CODE) {
+      if (!entered || submitBtn.disabled) return;
+      submitBtn.disabled = true;
+      submitLabel.textContent = 'Memeriksa...';
+      let errorText = '';
+      try {
+        await signInWithAdminPin(entered);
+      } catch (err) {
+        errorText = describePinError(err);
+      }
+      if (activeModalResolver !== resolve) return; // dibatalkan saat menunggu server
+      if (!errorText) {
         triggerHaptic(14);
         closeModal(true);
         return;
       }
+      submitBtn.disabled = false;
+      submitLabel.textContent = 'Aktifkan';
       triggerHaptic(22);
-      errBox.textContent = 'PIN salah. Akses Admin Mode ditolak.';
+      errBox.textContent = errorText;
       errBox.classList.add('visible');
       pinInput.value = '';
       pinInput.focus();
-      showToast('PIN salah. Akses Admin Mode ditolak.', 'error', 3000);
     };
 
     submitBtn.addEventListener('click', verifyAndSubmit);
@@ -2532,6 +2670,8 @@ async function handleSecretAdminUnlockFlow() {
   try {
     localStorage.setItem(ADMIN_MODE_STORAGE_KEY, '1');
   } catch (_) {}
+  refreshLiveSyncPillUI();
+  await processAdminRetryQueues();
 
   const opName = OPERATOR_SHORT_NAMES[currentOperatorKey] || currentOperatorKey;
   const docId = getAdminDocId(currentOperatorKey);
@@ -2601,6 +2741,10 @@ async function handleSecretAdminUnlockFlow() {
 async function openLiveSyncControlModal() {
   if (!adminModeUnlocked) return;
   triggerHaptic(10);
+  if (adminAuthIssue === 'login') {
+    await handleSecretAdminUnlockFlow();
+    return;
+  }
 
   const opName = OPERATOR_SHORT_NAMES[currentOperatorKey] || currentOperatorKey;
   const docId = getAdminDocId(currentOperatorKey);

@@ -12,6 +12,7 @@
 - **Dokumen:** `oplap_1`, `oplap_2`, `oplap_3`
 - **Jumlah Parameter Acuan:** Op Lap 1 (`167` item, indeks `0–166`), Op Lap 2 (`51` item, indeks `0–50`), Op Lap 3 (`45` item, indeks `0–44`).
 - **Skema Field per Parameter:** `index` (`integerValue`), `tag` (`stringValue`), `equipment` (`stringValue`), `type` (`stringValue`: `number` / `text`), dan `unit` (`stringValue`: `""` jika kosong, dilarang `null`).
+- **Login Tulis:** Semua `PATCH` wajib membawa `Authorization: Bearer` dari `getAdminIdToken()`. PIN adalah password akun Firebase `diloc-editor@example.com`; jangan pernah menulis PIN di kode, tes, atau dokumen. API key Firebase boleh ada di kode karena hanya penanda project.
 - **Prinsip Sinkronisasi:** Selalu pertahankan database master bawaan di kode sebagai *local-first fallback* saat *offline* atau saat dokumen cloud belum tersedia. Lakukan *auto-pull* saat *online* dan simpan ke `localStorage`.
 
 ## 3. Aturan Data, Ekspor & Kompatibilitas DILOC Automator

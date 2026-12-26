@@ -10,8 +10,12 @@ const ORIGIN = 'http://editor.test';
 const DRAFT_KEY = 'pmr_editor_draft_v1_operator1';
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
 
-// Firestore ditiru: GET 404, PATCH ditampung. Tidak ada request yang keluar.
-async function withEditor(storage, fn) {
+const PIN = 'pin-tes';
+const UNLOCKED = { diloc_admin_mode_unlocked_v1: '1', diloc_admin_auth_v1: 'refresh-ok' };
+const pill = page => page.locator('#liveSyncText').innerText();
+
+// Firebase ditiru dengan Rules baru: tulis tanpa token yang benar ditolak. Tidak ada request yang keluar.
+async function withEditor(storage, fn, { denied = false } = {}) {
   const browser = await chromium.launch();
   try {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, serviceWorkers: 'block' });
@@ -25,6 +29,24 @@ async function withEditor(storage, fn) {
         return fs.existsSync(file)
           ? route.fulfill({ body: fs.readFileSync(file), contentType: TYPES[path.extname(file)] || 'application/octet-stream' })
           : route.fulfill({ status: 404 });
+      }
+      if (url.hostname === 'identitytoolkit.googleapis.com') {
+        const { email, password } = req.postDataJSON();
+        return email === 'diloc-editor@example.com' && password === PIN
+          ? route.fulfill({ json: { idToken: 'token-ok', refreshToken: 'refresh-ok', expiresIn: '3600' } })
+          : route.fulfill({ status: 400, json: { error: { message: 'INVALID_LOGIN_CREDENTIALS' } } });
+      }
+      if (url.hostname === 'securetoken.googleapis.com') {
+        return new URLSearchParams(req.postData()).get('refresh_token') === 'refresh-ok'
+          ? route.fulfill({ json: { id_token: 'token-ok', refresh_token: 'refresh-ok', expires_in: '3600' } })
+          : route.fulfill({ status: 400, json: { error: { message: 'TOKEN_EXPIRED' } } });
+      }
+      if (req.method() === 'PATCH' && (denied || req.headers().authorization !== 'Bearer token-ok')) {
+        return route.fulfill({ status: 403, json: {} });
+      }
+      if (url.pathname.includes('/diloc_master_parameter/') && req.method() === 'PATCH') {
+        pushes.push(url.pathname);
+        return route.fulfill({ json: {} });
       }
       if (url.pathname.includes('/diloc_admin_mode/')) {
         if (req.method() !== 'PATCH') return route.fulfill({ status: 404, json: {} });
@@ -56,7 +78,7 @@ const cellsOf = push => push.fields.cells.arrayValue.values.map(v => v.mapValue.
 const badge = page => page.locator('#filledCountBadge').innerText();
 
 test('Live sync mengirim nilai, draft lama dengan checked tetap terbuka', async () => {
-  await withEditor({ diloc_admin_mode_unlocked_v1: '1' }, async (page, pushes) => {
+  await withEditor(UNLOCKED, async (page, pushes) => {
     const [idA, idB] = await page.evaluate(() => [0, 1].map(i => currentParameters[i].id));
     await page.evaluate(([key, values, checked]) => {
       localStorage.setItem(key, JSON.stringify({ values, checked, updatedAt: Date.now() }));
@@ -109,12 +131,87 @@ test('import JSON lama dengan checked, lalu export tanpa checked', async () => {
 });
 
 test('data dari HP lain diterapkan, data yang sama diabaikan', async () => {
-  await withEditor({ diloc_admin_mode_unlocked_v1: '1' }, async page => {
+  await withEditor(UNLOCKED, async page => {
     const apply = value => page.evaluate(v => applyRemoteAdminSnapshot(
       'operator1', [{ index: 0, value: v, checked: true }], { exportedAt: 'x' }
     ), value);
     assert.equal(await apply('9.5'), true);
     assert.equal(await page.locator('.excel-input[data-index="0"]').inputValue(), '9.5');
     assert.equal(await apply('9.5'), false);
+  });
+});
+
+test('HP dengan PIN lama: diminta PIN baru, lalu antrean terkirim', async () => {
+  await withEditor({ diloc_admin_mode_unlocked_v1: '1' }, async (page, pushes) => {
+    assert.equal(await pill(page), 'Masukkan PIN');
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace('.png', '-login.png') });
+    const input = page.locator('.excel-input[data-index="0"]');
+    await input.fill('33.5');
+    await input.blur();
+    await page.waitForFunction(() => hasPendingAdminRetry('operator1'));
+    assert.equal(pushes.length, 0);
+
+    await page.locator('#liveSyncPill').click();
+    await page.locator('#adminPinInput').fill('pin-salah');
+    await page.locator('#adminPinInput').press('Enter');
+    await page.locator('#adminPinError.visible').waitFor();
+    assert.equal(await page.locator('#adminPinError').innerText(), 'PIN salah.');
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace('.png', '-pin.png') });
+
+    await page.locator('#adminPinInput').fill(PIN);
+    await page.locator('#adminPinInput').press('Enter');
+    await page.waitForFunction(() => !hasPendingAdminRetry('operator1') && adminLiveSyncState === 'synced');
+    assert.equal(cellsOf(pushes[0])[0].value.stringValue, '33.5');
+    assert.equal(await pill(page), 'Live sync');
+    assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes(PIN));
+  });
+});
+
+test('membuka Admin Mode dari awal lewat 5x ketuk logo', async () => {
+  await withEditor({}, async (page, pushes) => {
+    for (let i = 0; i < 5; i++) await page.locator('#appLogoTrigger').click();
+    await page.locator('#adminPinInput').fill(PIN);
+    await page.locator('#adminPinInput').press('Enter');
+    await page.waitForFunction(() => adminLiveSyncState === 'synced');
+    assert.equal(pushes.length, 1);
+    await page.reload();
+    await page.locator('.excel-input[data-index="0"]').waitFor();
+    assert.equal(await pill(page), 'Live sync');
+  });
+});
+
+test('sesi dicabut: kembali diminta PIN, data tidak hilang', async () => {
+  await withEditor({ ...UNLOCKED, diloc_admin_auth_v1: 'dicabut' }, async (page, pushes) => {
+    const input = page.locator('.excel-input[data-index="0"]');
+    await input.fill('8.5');
+    await input.blur();
+    await page.waitForFunction(() => adminAuthIssue === 'login');
+    await page.waitForFunction(() => hasPendingAdminRetry('operator1'));
+    assert.equal(await pill(page), 'Masukkan PIN');
+    assert.equal(pushes.length, 0);
+  });
+});
+
+test('UID tidak ada di Rules: Sync ditolak dan antrean disimpan', async () => {
+  await withEditor(UNLOCKED, async page => {
+    const input = page.locator('.excel-input[data-index="0"]');
+    await input.fill('8.5');
+    await input.blur();
+    await page.waitForFunction(() => adminAuthIssue === 'denied' && hasPendingAdminRetry('operator1'));
+    assert.equal(await pill(page), 'Sync ditolak');
+    await page.evaluate(() => processAdminRetryQueues());
+    assert.equal(await page.evaluate(() => hasPendingAdminRetry('operator1')), true);
+    assert.equal(await pill(page), 'Sync ditolak');
+  }, { denied: true });
+});
+
+test('Push master meminta PIN dan membawa token', async () => {
+  await withEditor({}, async (page, pushes) => {
+    page.evaluate(() => handlePushMasterToFirestore());
+    await page.getByRole('button', { name: 'Ya, Kirim Sekarang' }).click();
+    await page.locator('#adminPinInput').fill(PIN);
+    await page.locator('#adminPinInput').press('Enter');
+    await page.waitForFunction(() => masterSyncStatus === 'synced' && !isPushingMaster);
+    assert.equal(pushes.length, 3);
   });
 });
